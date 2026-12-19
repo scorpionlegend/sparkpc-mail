@@ -1,4 +1,4 @@
-import { LineEdit, TextEdit } from "std-widgets.slint";
+import { LineEdit, ScrollView } from "std-widgets.slint";
 import { Theme } from "../themes/theme.slint";
 
 component SparkButton inherits Rectangle {
@@ -36,17 +36,55 @@ component SparkButton inherits Rectangle {
     }
 }
 
-// Composer: rich text, stationery and emoticons arrive in Phase 3; this
-// version already composes and sends real plain-text mail with attachments.
+component FormatButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> italic: false;
+    in property <bool> underlined: false;
+    callback clicked();
+
+    width: 30px;
+    height: 24px;
+    border-radius: 4px;
+    background: f-ta.has-hover ? Theme.toolbar-hover : transparent;
+
+    Text {
+        text: root.label;
+        font-size: 13px;
+        font-weight: 700;
+        font-italic: root.italic;
+        color: Theme.text-color;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.underlined : Rectangle {
+        x: 7px;
+        width: parent.width - 14px;
+        height: 1px;
+        y: parent.height - 6px;
+        background: Theme.text-color;
+    }
+    f-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Composer. Formatting is Markdown-lite over a plain editor, rendered live
+// through a styled preview, then converted to HTML when sending. True
+// inline-styled editing is not offered by Slint's text input yet.
 export component ComposePanel inherits Rectangle {
     in property <string> from-label;
     in property <[string]> attachment-names;
     in property <bool> can-send: false;
+    in property <styled-text> preview;
+    in-out property <string> compose-body: "";
 
     callback save-draft(string, string, string);
     callback send-mail(string, string, string);
     callback attach-files();
     callback cancelled();
+    callback format-requested(string, int, int);
+    callback body-changed(string);
 
     background: Theme.panel-bg;
     border-radius: Theme.radius-lg;
@@ -97,8 +135,8 @@ export component ComposePanel inherits Rectangle {
         }
 
         VerticalLayout {
-            padding: 14px;
-            spacing: 10px;
+            padding: 12px;
+            spacing: 8px;
 
             HorizontalLayout {
                 spacing: 8px;
@@ -149,9 +187,98 @@ export component ComposePanel inherits Rectangle {
                 }
             }
 
-            body-field := TextEdit {
+            // Formatting toolbar
+            Rectangle {
+                height: 28px;
+                background: Theme.panel-alt-bg;
+                border-radius: 4px;
+                HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    spacing: 2px;
+                    FormatButton {
+                        label: "B";
+                        clicked => {
+                            root.format-requested("bold", body-input.cursor-position-byte-offset, body-input.anchor-position-byte-offset);
+                        }
+                    }
+                    FormatButton {
+                        label: "I";
+                        italic: true;
+                        clicked => {
+                            root.format-requested("italic", body-input.cursor-position-byte-offset, body-input.anchor-position-byte-offset);
+                        }
+                    }
+                    FormatButton {
+                        label: "U";
+                        underlined: true;
+                        clicked => {
+                            root.format-requested("underline", body-input.cursor-position-byte-offset, body-input.anchor-position-byte-offset);
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        background: transparent;
+                    }
+                    Text {
+                        text: "Select text, then format · live preview below";
+                        font-size: 10px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // Editor
+            Rectangle {
+                min-height: 96px;
                 vertical-stretch: 1;
-                placeholder-text: "Write your message…";
+                background: Theme.list-bg;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: Theme.border-color;
+
+                ScrollView {
+                    VerticalLayout {
+                        padding: 6px;
+                        body-input := TextInput {
+                            text <=> root.compose-body;
+                            single-line: false;
+                            wrap: word-wrap;
+                            font-size: 13px;
+                            color: Theme.text-color;
+                            edited => { root.body-changed(body-input.text); }
+                        }
+                    }
+                }
+            }
+
+            // Live styled preview
+            Rectangle {
+                height: 96px;
+                background: Theme.panel-alt-bg;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: Theme.border-color;
+
+                VerticalLayout {
+                    padding: 6px;
+                    spacing: 2px;
+                    Text {
+                        text: "PREVIEW";
+                        font-size: 9px;
+                        font-weight: 700;
+                        color: Theme.text-muted;
+                        height: 12px;
+                    }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        StyledText {
+                            text: root.preview;
+                            default-color: Theme.text-color;
+                        }
+                    }
+                }
             }
 
             // Attachment chips
@@ -200,7 +327,7 @@ export component ComposePanel inherits Rectangle {
                 SparkButton {
                     text: "Save Draft";
                     clicked => {
-                        root.save-draft(to-field.text, subject-field.text, body-field.text);
+                        root.save-draft(to-field.text, subject-field.text, body-input.text);
                     }
                 }
                 SparkButton {
@@ -208,7 +335,7 @@ export component ComposePanel inherits Rectangle {
                     primary: true;
                     enabled: root.can-send;
                     clicked => {
-                        root.send-mail(to-field.text, subject-field.text, body-field.text);
+                        root.send-mail(to-field.text, subject-field.text, body-input.text);
                     }
                 }
             }

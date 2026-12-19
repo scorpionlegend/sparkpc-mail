@@ -7,6 +7,7 @@
 //! non-Send state ever crosses a thread boundary.
 
 use crate::accounts::{Account, AuthKind, Provider, Security, ServerConfig};
+use crate::composer;
 use crate::contacts;
 use crate::database::{Database, MessageSummary, StoredFolder, StoredMessage};
 use crate::mail;
@@ -85,6 +86,11 @@ fn account_labels(accounts: &[Account]) -> Vec<SharedString> {
 
 fn set_status(ui: &MainWindow, text: impl Into<SharedString>) {
     ui.set_status_text(text.into());
+}
+
+fn preview_markdown(text: &str) -> slint::StyledText {
+    slint::StyledText::from_markdown(text)
+        .unwrap_or_else(|_| slint::StyledText::from_plain_text(text))
 }
 
 fn contact_entries(contacts: &[crate::database::Contact]) -> Vec<ContactEntry> {
@@ -771,6 +777,52 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
         });
     }
 
+    // Composer: start a fresh message
+    {
+        let weak = weak.clone();
+        let state = state.clone();
+        ui.on_compose_new(move || {
+            let ui = weak.unwrap();
+            {
+                let mut st = state.borrow_mut();
+                st.attachments.clear();
+            }
+            ui.set_attachment_names(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+            ui.set_compose_body(SharedString::new());
+            ui.set_compose_preview(slint::StyledText::default());
+            ui.set_compose_open(true);
+        });
+    }
+
+    // Composer: live styled preview while typing
+    {
+        let weak = weak.clone();
+        ui.on_compose_changed(move |text| {
+            let ui = weak.unwrap();
+            ui.set_compose_preview(preview_markdown(text.as_str()));
+        });
+    }
+
+    // Composer: apply formatting to the selection
+    {
+        let weak = weak.clone();
+        ui.on_compose_format(move |kind, cursor, anchor| {
+            let ui = weak.unwrap();
+            let Some(format) = composer::Format::from_str(kind.as_str()) else {
+                return;
+            };
+            let text = ui.get_compose_body();
+            let (new_text, _start, _end) = composer::toggle_format(
+                text.as_str(),
+                cursor.max(0) as usize,
+                anchor.max(0) as usize,
+                format,
+            );
+            ui.set_compose_body(new_text.as_str().into());
+            ui.set_compose_preview(preview_markdown(&new_text));
+        });
+    }
+
     // Attachment save (native file dialog)
     {
         let weak = weak.clone();
@@ -1117,7 +1169,8 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
             let outgoing = mail::send::OutgoingMessage {
                 to: recipients,
                 subject: subject.to_string(),
-                text: body.to_string(),
+                text: composer::to_plain_text(body.as_str()),
+                html: Some(composer::to_html(body.as_str())),
                 attachments: st
                     .attachments
                     .iter()
@@ -1198,7 +1251,8 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
                 sender_address: account.email.clone(),
                 recipients: to.to_string(),
                 date: "Just now".into(),
-                body_text: body.to_string(),
+                body_text: composer::to_plain_text(body.as_str()),
+                body_html: composer::to_html(body.as_str()),
                 ..Default::default()
             };
             match st.db.insert_message(drafts.id, &message) {

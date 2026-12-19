@@ -3,6 +3,7 @@
 
 mod accounts;
 mod app;
+mod composer;
 mod contacts;
 mod database;
 mod mail;

@@ -30,8 +30,11 @@ export component MainWindow inherits Window {
     in property <[string]> attachment-names;
     in property <string> compose-from: "";
     in property <bool> compose-can-send: false;
+    in property <styled-text> compose-preview;
     in property <[ContactEntry]> contacts;
     in property <[AttachmentEntry]> current-attachments;
+
+    in-out property <string> compose-body: "";
 
     in-out property <int> selected-message: -1;
     in-out property <int> account-index: 0;
@@ -72,6 +75,9 @@ export component MainWindow inherits Window {
     callback contacts-close();
     callback attachment-open(int);
     callback attachment-save(int);
+    callback compose-new();
+    callback compose-format(string, int, int);
+    callback compose-changed(string);
 
     VerticalLayout {
         spacing: 0;
@@ -86,7 +92,7 @@ export component MainWindow inherits Window {
         }
 
         Toolbar {
-            compose-clicked => { root.compose-open = true; }
+            compose-clicked => { root.compose-new(); }
             action(name) => { root.toolbar-action(name); }
             sync-clicked => { root.sync-clicked(); }
         }
@@ -143,14 +149,16 @@ export component MainWindow inherits Window {
     }
 
     if root.compose-open : ComposePanel {
-        width: 640px;
-        height: 470px;
-        x: (root.width - 640px) / 2;
-        y: (root.height - 470px) / 2;
+        width: 680px;
+        height: 580px;
+        x: (root.width - 680px) / 2;
+        y: (root.height - 580px) / 2;
 
         from-label: root.compose-from;
         attachment-names: root.attachment-names;
         can-send: root.compose-can-send;
+        preview: root.compose-preview;
+        compose-body <=> root.compose-body;
 
         save-draft(to, subject, body) => {
             root.compose-open = false;
@@ -161,6 +169,8 @@ export component MainWindow inherits Window {
             root.send-mail(to, subject, body);
         }
         attach-files => { root.attach-files(); }
+        format-requested(kind, start, end) => { root.compose-format(kind, start, end); }
+        body-changed(text) => { root.compose-changed(text); }
         cancelled => { root.compose-open = false; }
     }
 

@@ -3,10 +3,10 @@
 A modern, expressive desktop email client inspired by IncrediMail 2, built with
 **Rust** and **Slint** for Windows, macOS and Linux.
 
-> **Status: Phase 2 (Email Engine) implemented.** Accounts, IMAP sync,
-> SMTP sending, OAuth 2.0 and the SQLite mail store are in place. The rich
-> composer/stationery (Phase 3), animations (Phase 4) and the Community Store
-> (Phase 5) are still ahead.
+> **Status: Phase 3 (Composer & Stationery) in progress.** The rich composer
+> now produces HTML mail with formatting and a live styled preview.
+> Stationery, embedded images, emoticons and HTML rendering of received mail
+> are next. Phases 4-7 are still ahead.
 
 ## Run it
 
@@ -47,6 +47,18 @@ fetched automatically by Cargo.
   resynchronization when the server reports a change.
 - Received attachments listed in the reading pane with Save (native dialog)
   and Open (benign types only, via a sanitized temp copy).
+
+### Composer (Phase 3, in progress)
+- Rich composer with Bold / Italic / Underline applied to the current
+  selection, and a live inline-styled preview (Slint `StyledText`).
+- Outgoing mail is multipart/alternative: generated HTML plus a plain-text
+  fallback; user content is HTML-escaped, never passed through raw.
+- Drafts keep both the plain-text and HTML bodies.
+
+Honest limitation: the editing surface is Markdown-lite text, not inline
+WYSIWYG - Slint's text input cannot render mixed inline styles while editing,
+and its cursor/selection are read-only from application code. The preview is
+fully styled and the sent mail is real HTML.
 - Mailbox works without any SparkPC account.
 
 ### Provider setup
@@ -61,7 +73,7 @@ fetched automatically by Cargo.
 
 | Phase | Scope | Status |
 | --- | --- | --- |
-| 3 | Rich-text composer, HTML rendering, stationery engine, signatures | Not started |
+| 3 | Rich-text composer, HTML rendering, stationery engine, signatures | In progress |
 | 4 | Animation engine, notifiers, emoticons, sounds, themes | Not started |
 | 5 | Community Store, `.impack` packages, marketplace API | Not started |
 | 6 | E-cards and advanced personalization | Not started |
@@ -69,7 +81,6 @@ fetched automatically by Cargo.
 
 Known Phase 2 gaps, deliberately deferred:
 - HTML mail is stored but displayed as plain-text fallback until Phase 3.
-- The composer is plain text (rich text is Phase 3).
 
 ## Project layout
 
