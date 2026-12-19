@@ -1,0 +1,153 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../themes/theme.slint";
+import { MailMessage } from "../types.slint";
+
+// Centre list of messages for the selected folder.
+export component MessageList inherits Rectangle {
+    in property <[MailMessage]> messages;
+    in property <int> selected-index: -1;
+    in property <string> title;
+    in property <string> subtitle;
+    callback message-selected(int);
+    callback star-toggled(int);
+
+    background: Theme.list-bg;
+
+    VerticalLayout {
+        spacing: 0;
+
+        // List header
+        Rectangle {
+            height: 34px;
+            background: Theme.panel-alt-bg;
+            border-width: 1px;
+            border-color: Theme.border-color;
+
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 8px;
+
+                Text {
+                    text: root.title;
+                    font-size: 14px;
+                    font-weight: 700;
+                    color: Theme.text-color;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.subtitle;
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // Message rows
+        ListView {
+            for msg[i] in root.messages : Rectangle {
+                height: 64px;
+                background: i == root.selected-index
+                    ? Theme.selection-bg
+                    : (Math.mod(i, 2) == 0 ? Theme.list-bg : Theme.list-row-alt);
+
+                Rectangle {
+                    // Selected-row accent stripe
+                    width: 3px;
+                    background: i == root.selected-index ? Theme.accent : transparent;
+                }
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 12px;
+                    spacing: 10px;
+
+                    VerticalLayout {
+                        spacing: 1px;
+                        horizontal-stretch: 1;
+
+                        Text {
+                            text: msg.sender;
+                            font-size: 12px;
+                            font-weight: msg.unread ? 700 : 500;
+                            color: msg.unread ? Theme.text-color : Theme.text-secondary;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: msg.subject;
+                            font-size: 13px;
+                            font-weight: msg.unread ? 700 : 400;
+                            color: msg.unread ? Theme.text-color : Theme.text-color;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: msg.preview;
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            overflow: elide;
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 2px;
+                        width: 78px;
+
+                        Text {
+                            text: msg.date;
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            horizontal-alignment: right;
+                            overflow: elide;
+                        }
+
+                        Rectangle {
+                            height: 22px;
+                            background: transparent;
+
+                            Text {
+                                text: msg.starred ? "★" : "☆";
+                                font-size: 15px;
+                                color: msg.starred ? Theme.star : Theme.text-muted;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                            star-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.star-toggled(i); }
+                            }
+                        }
+
+                        if msg.unread : Rectangle {
+                            height: 8px;
+                            width: 8px;
+                            border-radius: 4px;
+                            background: Theme.unread-dot;
+                            x: parent.width - 8px;
+                        }
+                    }
+                }
+
+                row-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.message-selected(i); }
+                }
+            }
+        }
+
+        // Empty state
+        if root.messages.length == 0 : Rectangle {
+            height: 100px;
+            background: transparent;
+            Text {
+                text: "No messages here yet";
+                color: Theme.text-muted;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

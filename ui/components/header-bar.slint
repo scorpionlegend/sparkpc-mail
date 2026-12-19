@@ -1,0 +1,87 @@
+import { LineEdit, ComboBox } from "std-widgets.slint";
+import { Theme } from "../themes/theme.slint";
+
+// Top chrome: brand mark, account selector, search and theme toggle.
+export component HeaderBar inherits Rectangle {
+    in property <[string]> account-names;
+    in property <string> search-text;
+    callback search-changed(string);
+    callback theme-toggled();
+
+    height: 54px;
+    background: Theme.header-bg;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 12px;
+
+        // Brand mark (original SparkPC artwork: an envelope with a spark).
+        Rectangle {
+            width: 32px;
+            height: 32px;
+            border-radius: 9px;
+            background: Theme.accent;
+            Text {
+                text: "✉";
+                font-size: 17px;
+                color: #2b3a67;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        Text {
+            text: "SparkPC Mail";
+            color: Theme.header-text;
+            font-size: 18px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+
+        Rectangle {
+            width: 1px;
+            height: 26px;
+            background: Theme.header-divider;
+        }
+
+        ComboBox {
+            width: 230px;
+            height: 30px;
+            model: root.account-names;
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+            background: transparent;
+        }
+
+        LineEdit {
+            width: 260px;
+            height: 30px;
+            placeholder-text: "Search mail…";
+            text: root.search-text;
+            edited(text) => { root.search-changed(text); }
+        }
+
+        Rectangle {
+            width: 30px;
+            height: 30px;
+            border-radius: 15px;
+            background: toggle.has-hover ? Theme.header-button : transparent;
+
+            Text {
+                text: Theme.dark ? "☀" : "☾";
+                font-size: 16px;
+                color: Theme.header-text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            toggle := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.theme-toggled(); }
+            }
+        }
+    }
+}

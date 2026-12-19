@@ -1,0 +1,125 @@
+import { Theme } from "../themes/theme.slint";
+import { MailFolder } from "../types.slint";
+
+component FolderRow inherits Rectangle {
+    in property <string> label;
+    in property <string> glyph;
+    in property <int> unread: 0;
+    in property <bool> selected: false;
+    callback clicked();
+
+    height: 34px;
+    border-radius: Theme.radius;
+    background: row-ta.has-hover && !root.selected ? Theme.toolbar-hover : (root.selected ? Theme.selection-bg : transparent);
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+
+        Text {
+            text: root.glyph;
+            width: 18px;
+            font-size: 14px;
+            color: root.selected ? Theme.accent-strong : Theme.text-secondary;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.label;
+            horizontal-stretch: 1;
+            font-size: 13px;
+            font-weight: root.selected ? 700 : 500;
+            color: Theme.text-color;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.unread > 0 : Rectangle {
+            width: 20px;
+            height: 18px;
+            border-radius: 9px;
+            background: Theme.accent;
+            Text {
+                text: "\{root.unread}";
+                font-size: 10px;
+                font-weight: 700;
+                color: #2b3a67;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    row-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Left navigation: folders plus quick links to the rest of the app.
+export component Sidebar inherits Rectangle {
+    in property <[MailFolder]> folders;
+    in property <string> selected-folder;
+    callback folder-selected(string);
+    callback quick-link(string);
+
+    width: 232px;
+    background: Theme.sidebar-bg;
+    border-width: 1px;
+    border-color: Theme.border-color;
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 3px;
+
+        Text {
+            text: "FOLDERS";
+            font-size: 10px;
+            font-weight: 700;
+            color: Theme.text-muted;
+            height: 22px;
+            vertical-alignment: bottom;
+        }
+
+        for folder in root.folders : FolderRow {
+            label: folder.name;
+            glyph: folder.glyph;
+            unread: folder.unread;
+            selected: folder.name == root.selected-folder;
+            clicked => { root.folder-selected(folder.name); }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.border-color;
+            // push the quick links to the bottom
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+        }
+
+        Text {
+            text: "EXPLORE";
+            font-size: 10px;
+            font-weight: 700;
+            color: Theme.text-muted;
+            height: 22px;
+            vertical-alignment: bottom;
+        }
+        FolderRow {
+            label: "Contacts";
+            glyph: "☺";
+            clicked => { root.quick-link("contacts"); }
+        }
+        FolderRow {
+            label: "Community Store";
+            glyph: "◈";
+            clicked => { root.quick-link("store"); }
+        }
+        FolderRow {
+            label: "Settings";
+            glyph: "⚙";
+            clicked => { root.quick-link("settings"); }
+        }
+    }
+}

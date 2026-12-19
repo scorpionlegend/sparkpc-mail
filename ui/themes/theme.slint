@@ -1,0 +1,60 @@
+// SparkPC Mail theme tokens.
+//
+// The default ("classic") palette is a warm, chunky desktop look inspired by
+// the IncrediMail era. The dark palette keeps the same personality at night.
+// Every component reads colours from this global so themes can be swapped
+// live (and later loaded from .impack theme packages).
+
+export global Theme {
+    in-out property <bool> dark: false;
+
+    // ---- Window chrome -------------------------------------------------
+    out property <brush> header-bg: dark
+        ? @linear-gradient(180deg, #1b2233 0%, #12151f 100%)
+        : @linear-gradient(180deg, #3d5390 0%, #293a68 100%);
+    out property <color> header-text: #f6f1e4;
+    out property <color> header-divider: dark ? #333a4d : #6a7bab;
+    out property <color> header-button: dark ? #2b3247 : #46598f;
+
+    out property <color> toolbar-bg: dark ? #22242b : #d9d1bf;
+    out property <color> toolbar-border: dark ? #35373f : #b9af98;
+    out property <color> toolbar-hover: dark ? #30333c : #e9e2d2;
+    out property <color> toolbar-icon: dark ? #cfc8b8 : #4b4437;
+
+    // ---- Surfaces ------------------------------------------------------
+    out property <color> window-bg: dark ? #17181d : #e8e1d1;
+    out property <color> sidebar-bg: dark ? #1a1c22 : #e2dac7;
+    out property <color> panel-bg: dark ? #1d1f25 : #f6f1e5;
+    out property <color> panel-alt-bg: dark ? #23252c : #efe8d8;
+    out property <color> list-bg: dark ? #1d1f25 : #fbf8f0;
+    out property <color> list-row-alt: dark ? #202329 : #f2ecdf;
+
+    // ---- Text ----------------------------------------------------------
+    out property <color> text-color: dark ? #e9e3d6 : #2d2820;
+    out property <color> text-secondary: dark ? #b0a996 : #6f6758;
+    out property <color> text-muted: dark ? #857f6e : #98907d;
+
+    // ---- Lines and states ---------------------------------------------
+    out property <color> border-color: dark ? #33353d : #d2c8b3;
+    out property <color> selection-bg: dark ? #3d3624 : #fbe4b8;
+    out property <color> selection-border: dark ? #6d5b31 : #e4c07c;
+    out property <color> unread-dot: #d97e18;
+
+    // ---- Brand accents -------------------------------------------------
+    out property <color> accent: #f2a13c;
+    out property <color> accent-strong: #d9821d;
+    out property <color> brand: #2b3a67;
+    out property <color> brand-soft: dark ? #9fb2e0 : #4a5f9e;
+    out property <color> danger: #c0392b;
+    out property <color> star: #e2a716;
+    out property <color> online: #4caf6d;
+
+    // ---- Status bar ----------------------------------------------------
+    out property <color> status-bg: dark ? #141519 : #2b3a67;
+    out property <color> status-text: dark ? #b7b1a1 : #e9e2d0;
+
+    // ---- Geometry ------------------------------------------------------
+    out property <length> radius: 6px;
+    out property <length> radius-lg: 10px;
+    out property <length> font-size: 13px;
+}

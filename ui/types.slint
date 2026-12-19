@@ -1,0 +1,21 @@
+// Data types shared between the Rust backend and the Slint UI.
+
+export struct MailFolder {
+    name: string,
+    glyph: string,
+    unread: int,
+    total: int,
+}
+
+export struct MailMessage {
+    id: int,
+    folder: string,
+    subject: string,
+    sender: string,
+    address: string,
+    preview: string,
+    body: string,
+    date: string,
+    unread: bool,
+    starred: bool,
+}

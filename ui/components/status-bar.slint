@@ -1,0 +1,37 @@
+import { Theme } from "../themes/theme.slint";
+
+export component StatusBar inherits Rectangle {
+    in property <string> text;
+    in property <bool> online: false;
+
+    height: 26px;
+    background: Theme.status-bg;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: root.online ? Theme.online : Theme.accent;
+        }
+        Text {
+            text: root.text;
+            font-size: 11px;
+            color: Theme.status-text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        Text {
+            text: "SparkPC Mail 0.1 · Phase 1";
+            font-size: 11px;
+            color: Theme.status-text;
+            opacity: 0.75;
+            vertical-alignment: center;
+        }
+    }
+}

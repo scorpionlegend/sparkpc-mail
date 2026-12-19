@@ -1,0 +1,119 @@
+import { HeaderBar } from "components/header-bar.slint";
+import { Toolbar } from "components/toolbar.slint";
+import { Sidebar } from "components/sidebar.slint";
+import { MessageList } from "components/message-list.slint";
+import { ReadingPane } from "components/reading-pane.slint";
+import { StatusBar } from "components/status-bar.slint";
+import { ComposePanel } from "components/compose-panel.slint";
+import { MailFolder, MailMessage } from "types.slint";
+import { Theme } from "themes/theme.slint";
+
+// Re-export the theme global so the Rust side can flip it at runtime.
+export { Theme } from "themes/theme.slint";
+
+export component MainWindow inherits Window {
+    title: "SparkPC Mail";
+    width: 1180px;
+    height: 760px;
+    background: Theme.window-bg;
+    default-font-size: Theme.font-size;
+
+    // ---- Backend-provided state -------------------------------------
+    in property <[MailFolder]> folders;
+    in property <[MailMessage]> messages;
+    in property <[string]> accounts;
+    in property <MailMessage> current-message;
+    in property <bool> has-selection: false;
+    in property <bool> online: false;
+
+    in-out property <int> selected-message: -1;
+    in-out property <string> selected-folder: "Inbox";
+    in-out property <string> search-text: "";
+    in-out property <string> status-text: "Ready";
+    in-out property <string> list-subtitle: "";
+    in-out property <bool> compose-open: false;
+
+    // ---- Callbacks handled by the Rust backend ----------------------
+    callback folder-selected(string);
+    callback message-selected(int);
+    callback search-changed(string);
+    callback star-toggled(int);
+    callback theme-toggled();
+    callback toolbar-action(string);
+    callback quick-link(string);
+    callback save-draft(string, string, string);
+
+    VerticalLayout {
+        spacing: 0;
+
+        HeaderBar {
+            account-names: root.accounts;
+            search-text: root.search-text;
+            search-changed(text) => { root.search-changed(text); }
+            theme-toggled => { root.theme-toggled(); }
+        }
+
+        Toolbar {
+            compose-clicked => { root.compose-open = true; }
+            action(name) => { root.toolbar-action(name); }
+        }
+
+        HorizontalLayout {
+            spacing: 0;
+
+            Sidebar {
+                folders: root.folders;
+                selected-folder: root.selected-folder;
+                folder-selected(name) => { root.folder-selected(name); }
+                quick-link(name) => { root.quick-link(name); }
+            }
+
+            VerticalLayout {
+                MessageList {
+                    vertical-stretch: 3;
+                    min-height: 180px;
+                    title: root.selected-folder;
+                    subtitle: root.list-subtitle;
+                    messages: root.messages;
+                    selected-index: root.selected-message;
+                    message-selected(i) => { root.message-selected(i); }
+                    star-toggled(i) => { root.star-toggled(i); }
+                }
+
+                ReadingPane {
+                    vertical-stretch: 2;
+                    min-height: 160px;
+                    has-selection: root.has-selection;
+                    message: root.current-message;
+                }
+            }
+        }
+
+        StatusBar {
+            text: root.status-text;
+            online: root.online;
+        }
+    }
+
+    // ---- Compose overlay -------------------------------------------
+    if root.compose-open : Rectangle {
+        width: root.width;
+        height: root.height;
+        background: #101014;
+        opacity: 0.35;
+        TouchArea { }
+    }
+
+    if root.compose-open : ComposePanel {
+        width: 640px;
+        height: 470px;
+        x: (root.width - 640px) / 2;
+        y: (root.height - 470px) / 2;
+
+        save-draft(to, subject, body) => {
+            root.compose-open = false;
+            root.save-draft(to, subject, body);
+        }
+        cancelled => { root.compose-open = false; }
+    }
+}

@@ -1,0 +1,131 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../themes/theme.slint";
+import { MailMessage } from "../types.slint";
+
+// Reading / preview pane below the message list.
+export component ReadingPane inherits Rectangle {
+    in property <bool> has-selection: false;
+    in property <MailMessage> message;
+
+    background: Theme.panel-bg;
+    border-width: 1px;
+    border-color: Theme.border-color;
+
+    if !root.has-selection : Rectangle {
+        background: transparent;
+        VerticalLayout {
+            alignment: center;
+            spacing: 6px;
+
+            Text {
+                text: "✉";
+                font-size: 42px;
+                color: Theme.text-muted;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Select a message to read it here";
+                font-size: 13px;
+                color: Theme.text-muted;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Stationery, animations and HTML rendering arrive in Phase 3–4";
+                font-size: 11px;
+                color: Theme.text-muted;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    if root.has-selection : VerticalLayout {
+        spacing: 0;
+
+        // Message header
+        Rectangle {
+            background: Theme.panel-alt-bg;
+            border-width: 1px;
+            border-color: Theme.border-color;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 6px;
+
+                Text {
+                    text: root.message.subject;
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: Theme.text-color;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Rectangle {
+                        width: 26px;
+                        height: 26px;
+                        border-radius: 13px;
+                        background: Theme.brand-soft;
+                        Text {
+                            text: "◉";
+                            font-size: 13px;
+                            color: #ffffff;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 0;
+                        horizontal-stretch: 1;
+
+                        Text {
+                            text: root.message.sender;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: Theme.text-color;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.message.address;
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            overflow: elide;
+                        }
+                    }
+
+                    Text {
+                        text: root.message.date;
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Decorative stationery border line (placeholder for Phase 3 themes)
+        Rectangle {
+            height: 3px;
+            background: @linear-gradient(90deg, Theme.accent 0%, Theme.brand-soft 50%, Theme.accent 100%);
+        }
+
+        // Body
+        ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+
+                Text {
+                    text: root.message.body;
+                    font-size: 13px;
+                    color: Theme.text-color;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,118 @@
+import { Theme } from "../themes/theme.slint";
+
+// A chunky IncrediMail-style toolbar button: glyph above a short label.
+component ToolButton inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 66px;
+    height: 46px;
+    border-radius: 7px;
+    background: !root.enabled
+        ? transparent
+        : primary
+            ? (ta.has-hover ? Theme.accent-strong : Theme.accent)
+            : (ta.has-hover ? Theme.toolbar-hover : transparent);
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 1px;
+
+        Text {
+            text: root.glyph;
+            font-size: 18px;
+            horizontal-alignment: center;
+            color: !root.enabled
+                ? Theme.text-muted
+                : root.primary ? #ffffff : Theme.toolbar-icon;
+        }
+        Text {
+            text: root.label;
+            font-size: 10px;
+            horizontal-alignment: center;
+            color: !root.enabled
+                ? Theme.text-muted
+                : root.primary ? #ffffff : Theme.text-color;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component Toolbar inherits Rectangle {
+    callback compose-clicked();
+    callback action(string);
+
+    height: 56px;
+    background: Theme.toolbar-bg;
+    border-width: 1px;
+    border-color: Theme.toolbar-border;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 2px;
+
+        ToolButton {
+            glyph: "✉";
+            label: "New Mail";
+            primary: true;
+            clicked => { root.compose-clicked(); }
+        }
+        ToolButton {
+            glyph: "↩";
+            label: "Reply";
+            clicked => { root.action("reply"); }
+        }
+        ToolButton {
+            glyph: "↪";
+            label: "Forward";
+            clicked => { root.action("forward"); }
+        }
+        ToolButton {
+            glyph: "✕";
+            label: "Delete";
+            clicked => { root.action("delete"); }
+        }
+        ToolButton {
+            glyph: "⚠";
+            label: "Junk";
+            clicked => { root.action("junk"); }
+        }
+
+        Rectangle {
+            width: 1px;
+            height: 32px;
+            background: Theme.toolbar-border;
+        }
+
+        ToolButton {
+            glyph: "☺";
+            label: "Contacts";
+            clicked => { root.action("contacts"); }
+        }
+        ToolButton {
+            glyph: "◈";
+            label: "Store";
+            clicked => { root.action("store"); }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+            background: transparent;
+        }
+
+        ToolButton {
+            glyph: "⚙";
+            label: "Settings";
+            clicked => { root.action("settings"); }
+        }
+    }
+}

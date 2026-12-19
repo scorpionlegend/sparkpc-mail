@@ -1,0 +1,152 @@
+import { LineEdit, TextEdit } from "std-widgets.slint";
+import { Theme } from "../themes/theme.slint";
+
+component SparkButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    callback clicked();
+
+    min-width: 84px;
+    height: 30px;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: root.primary ? Theme.accent-strong : Theme.border-color;
+    background: root.primary
+        ? (btn-ta.has-hover ? Theme.accent-strong : Theme.accent)
+        : (btn-ta.has-hover ? Theme.toolbar-hover : Theme.panel-bg);
+
+    Text {
+        text: root.text;
+        font-size: 12px;
+        font-weight: 600;
+        color: root.primary ? #ffffff : Theme.text-color;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    btn-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Phase 1 composer shell: writes real drafts into the local mailbox.
+// Rich text, stationery, emoticons and sending arrive in Phases 2-3.
+export component ComposePanel inherits Rectangle {
+    callback save-draft(string, string, string);
+    callback cancelled();
+
+    background: Theme.panel-bg;
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: Theme.border-color;
+
+    VerticalLayout {
+        spacing: 0;
+
+        // Title bar
+        Rectangle {
+            height: 42px;
+            background: Theme.header-bg;
+            border-radius: Theme.radius-lg;
+
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 8px;
+
+                Text {
+                    text: "New Message";
+                    color: Theme.header-text;
+                    font-size: 13px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: 14px;
+                    background: close-ta.has-hover ? Theme.header-button : transparent;
+
+                    Text {
+                        text: "✕";
+                        color: Theme.header-text;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    close-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.cancelled(); }
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "To";
+                    width: 54px;
+                    font-size: 12px;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                }
+                to-field := LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: "name@example.com";
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "Subject";
+                    width: 54px;
+                    font-size: 12px;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                }
+                subject-field := LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: "Subject";
+                }
+            }
+
+            body-field := TextEdit {
+                vertical-stretch: 1;
+                placeholder-text: "Write your message…";
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "Sending arrives in Phase 2 · Save Draft stores it locally";
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+
+                SparkButton {
+                    text: "Cancel";
+                    clicked => { root.cancelled(); }
+                }
+                SparkButton {
+                    text: "Save Draft";
+                    primary: true;
+                    clicked => {
+                        root.save-draft(to-field.text, subject-field.text, body-field.text);
+                    }
+                }
+            }
+        }
+    }
+}
