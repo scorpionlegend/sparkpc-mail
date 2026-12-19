@@ -9,7 +9,7 @@
 use crate::accounts::{Account, AuthKind, Provider, Security, ServerConfig};
 use crate::contacts;
 use crate::database::{Database, MessageSummary, StoredFolder, StoredMessage};
-use crate::mail::{self, Credential};
+use crate::mail;
 use crate::oauth;
 use crate::security;
 use crate::settings::Settings;
@@ -30,18 +30,10 @@ const STANDARD_FOLDERS: [(&str, &str); 5] = [
     ("Trash", "✕"),
 ];
 
-enum OwnedCredential {
-    Password(String),
-    OAuth2(String),
-}
-
-impl OwnedCredential {
-    fn as_credential(&self) -> Credential<'_> {
-        match self {
-            OwnedCredential::Password(password) => Credential::Password(password),
-            OwnedCredential::OAuth2(token) => Credential::OAuth2(token),
-        }
-    }
+/// A local change queued for the IMAP worker.
+struct ChangeMsg {
+    account_id: i64,
+    change: mail::push::ServerChange,
 }
 
 struct AppState {
@@ -56,6 +48,7 @@ struct AppState {
     search: String,
     attachments: Vec<PathBuf>,
     online: bool,
+    change_tx: std::sync::mpsc::Sender<ChangeMsg>,
 }
 
 fn glyph_for(kind: &str) -> &'static str {
@@ -278,51 +271,97 @@ fn update_status(ui: &MainWindow, state: &AppState) {
 }
 
 // ---------------------------------------------------------------------------
-// Credentials
+// Server change queue
 // ---------------------------------------------------------------------------
 
-fn resolve_credential(account: &Account) -> Result<OwnedCredential> {
-    let mut secret = security::load(&account.email)
-        .ok_or_else(|| anyhow!("No saved password or token for {}", account.email))?;
+fn queue_change(state: &AppState, account_id: i64, change: mail::push::ServerChange) {
+    let _ = state.change_tx.send(ChangeMsg { account_id, change });
+}
 
-    match account.auth {
-        AuthKind::Password => Ok(OwnedCredential::Password(
-            secret
-                .password
-                .clone()
-                .ok_or_else(|| anyhow!("No saved password for {}", account.email))?,
-        )),
-        AuthKind::OAuth2 => {
-            let endpoints = account
-                .oauth_endpoints()
-                .ok_or_else(|| anyhow!("This provider does not support OAuth"))?;
-            let client_id = account
-                .oauth_client_id
-                .clone()
-                .or_else(|| secret.client_id.clone())
-                .ok_or_else(|| anyhow!("No OAuth client id configured for {}", account.email))?;
+/// Remote mailbox + UID of a locally stored message, if it came from a server.
+fn server_target(state: &AppState, message_id: i64) -> Option<(i64, String, u32)> {
+    let message = state.db.message(message_id).ok().flatten()?;
+    let uid = message.uid?;
+    let folder = state.folders.iter().find(|f| f.id == message.folder_id)?;
+    Some((folder.account_id, folder.remote_name.clone(), uid))
+}
 
-            let stale = secret.access_token.is_none() || oauth::needs_refresh(secret.expires_at);
-            if stale {
-                let refresh_token = secret
-                    .refresh_token
-                    .clone()
-                    .ok_or_else(|| anyhow!("Sign in again: no refresh token for {}", account.email))?;
-                let tokens =
-                    oauth::refresh_access_token(&endpoints, &client_id, None, &refresh_token)?;
-                secret.access_token = Some(tokens.access_token.clone());
-                if tokens.refresh_token.is_some() {
-                    secret.refresh_token = tokens.refresh_token;
-                }
-                secret.expires_at = tokens.expires_at;
-                let _ = security::save(&account.email, &secret);
+/// Apply a batch of queued changes. Runs on the worker thread (no UI state).
+fn apply_change_batch(batch: &[ChangeMsg]) -> Option<String> {
+    use std::collections::BTreeMap;
+
+    let mut grouped: BTreeMap<i64, Vec<&mail::push::ServerChange>> = BTreeMap::new();
+    for message in batch {
+        grouped
+            .entry(message.account_id)
+            .or_default()
+            .push(&message.change);
+    }
+
+    let db = Database::open_default().ok()?;
+    let mut applied = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+
+    for (account_id, changes) in grouped {
+        let Ok(Some(account)) = db.account(account_id) else {
+            continue;
+        };
+        let credential = match mail::resolve_credential(&account) {
+            Ok(credential) => credential,
+            Err(error) => {
+                failures.push(format!("{}: {error:#}", account.email));
+                continue;
             }
-
-            Ok(OwnedCredential::OAuth2(
-                secret.access_token.unwrap_or_default(),
-            ))
+        };
+        match mail::push::apply_all(&account, credential.as_credential(), &changes) {
+            Ok(outcome) => {
+                applied += outcome.applied;
+                failures.extend(
+                    outcome
+                        .failures
+                        .into_iter()
+                        .map(|failure| format!("{}: {failure}", account.email)),
+                );
+            }
+            Err(error) => failures.push(format!("{}: {error:#}", account.email)),
         }
     }
+
+    if failures.is_empty() {
+        Some(format!(
+            "Server updated: {applied} change{}.",
+            if applied == 1 { "" } else { "s" }
+        ))
+    } else {
+        Some(format!(
+            "Server update failed for {} change(s): {}",
+            failures.len(),
+            failures.join("; ")
+        ))
+    }
+}
+
+/// Long-lived worker applying queued changes, batching bursts together.
+fn start_change_worker(ui: &MainWindow) -> std::sync::mpsc::Sender<ChangeMsg> {
+    let (sender, receiver) = std::sync::mpsc::channel::<ChangeMsg>();
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        while let Ok(first) = receiver.recv() {
+            let mut batch = vec![first];
+            while let Ok(next) = receiver.try_recv() {
+                batch.push(next);
+            }
+            if let Some(status) = apply_change_batch(&batch) {
+                let weak = weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_changes_finished(status.into());
+                    }
+                });
+            }
+        }
+    });
+    sender
 }
 
 // ---------------------------------------------------------------------------
@@ -379,6 +418,17 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
             st.selected_id = Some(summary.id);
             if !summary.seen {
                 let _ = st.db.set_seen(summary.id, true);
+                if let Some((account_id, folder, uid)) = server_target(&st, summary.id) {
+                    queue_change(
+                        &st,
+                        account_id,
+                        mail::push::ServerChange::Seen {
+                            folder,
+                            uid,
+                            seen: true,
+                        },
+                    );
+                }
             }
             refresh(&ui, &mut st);
         });
@@ -394,7 +444,19 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
             let Some(summary) = st.summaries.get(index.max(0) as usize).cloned() else {
                 return;
             };
-            let _ = st.db.set_flagged(summary.id, !summary.flagged);
+            let flagged = !summary.flagged;
+            let _ = st.db.set_flagged(summary.id, flagged);
+            if let Some((account_id, folder, uid)) = server_target(&st, summary.id) {
+                queue_change(
+                    &st,
+                    account_id,
+                    mail::push::ServerChange::Flagged {
+                        folder,
+                        uid,
+                        flagged,
+                    },
+                );
+            }
             refresh(&ui, &mut st);
         });
     }
@@ -527,7 +589,7 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
             let weak = weak.clone();
             std::thread::spawn(move || {
                 let outcome = (|| -> Result<mail::SyncReport> {
-                    let credential = resolve_credential(&account)?;
+                    let credential = mail::resolve_credential(&account)?;
                     mail::sync_account(&db_path, &account, credential.as_credential())
                 })();
                 let status = match outcome {
@@ -564,6 +626,15 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
             let mut st = state.borrow_mut();
             st.online = !status.starts_with("Sync failed");
             refresh(&ui, &mut st);
+            set_status(&ui, status);
+        });
+    }
+
+    // Server-side change results (read/star/delete pushed to IMAP)
+    {
+        let weak = weak.clone();
+        ui.on_changes_finished(move |status| {
+            let ui = weak.unwrap();
             set_status(&ui, status);
         });
     }
@@ -798,7 +869,7 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
             let weak = weak.clone();
             std::thread::spawn(move || {
                 let outcome = (|| -> Result<()> {
-                    let credential = resolve_credential(&account)?;
+                    let credential = mail::resolve_credential(&account)?;
                     let raw = mail::send::send(&account, &credential.as_credential(), &outgoing)?;
                     if let Err(error) = mail::append_to_sent(&db_path, &account, credential.as_credential(), &raw) {
                         return Err(anyhow!("Message sent, but saving the Sent copy failed: {error:#}"));
@@ -883,6 +954,7 @@ fn act_on_selected(ui: &MainWindow, state: &mut AppState, action: &str) {
     let Some(account) = current_account(state).cloned() else {
         return;
     };
+    let server = server_target(state, id);
     let current_folder_kind = state
         .folders
         .iter()
@@ -894,6 +966,13 @@ fn act_on_selected(ui: &MainWindow, state: &mut AppState, action: &str) {
         if let Err(error) = state.db.delete_message(id) {
             set_status(ui, format!("Could not delete: {error}"));
             return;
+        }
+        if let Some((account_id, folder, uid)) = server {
+            queue_change(
+                state,
+                account_id,
+                mail::push::ServerChange::Delete { folder, uid },
+            );
         }
         state.selected_id = None;
         refresh(ui, state);
@@ -914,6 +993,17 @@ fn act_on_selected(ui: &MainWindow, state: &mut AppState, action: &str) {
     if let Err(error) = state.db.move_message(id, target.id) {
         set_status(ui, format!("Could not move message: {error}"));
         return;
+    }
+    if let Some((account_id, folder, uid)) = server {
+        queue_change(
+            state,
+            account_id,
+            mail::push::ServerChange::Move {
+                folder,
+                uid,
+                target: target.remote_name.clone(),
+            },
+        );
     }
     state.selected_id = None;
     refresh(ui, state);
@@ -992,7 +1082,7 @@ fn save_account(
             Some(client_id.trim().to_string())
         },
     };
-    let id = state.db.save_account(&account)?;
+    state.db.save_account(&account)?;
 
     if !password.trim().is_empty() {
         let mut secret = security::load(email).unwrap_or_default();
@@ -1064,6 +1154,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let _ = db.backup_to(&backup);
     }
 
+    let change_tx = start_change_worker(&ui);
+
     let accounts = db.accounts().unwrap_or_default();
     let mut state = AppState {
         db,
@@ -1077,6 +1169,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         search: String::new(),
         attachments: Vec::new(),
         online: false,
+        change_tx,
     };
 
     // Pick the Inbox of the first account, if one exists.

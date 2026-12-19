@@ -6,11 +6,14 @@
 //! changes reset the affected folder cache.
 
 pub mod mime;
+pub mod push;
 pub mod send;
 
-use crate::accounts::{Account, Security};
+use crate::accounts::{Account, AuthKind, Security};
 use crate::database::Database;
-use anyhow::{Context, Result};
+use crate::oauth;
+use crate::security;
+use anyhow::{anyhow, Context, Result};
 use imap::types::{Flag, NameAttribute};
 use native_tls::TlsConnector;
 use std::net::TcpStream;
@@ -21,13 +24,74 @@ pub enum Credential<'a> {
     OAuth2(&'a str),
 }
 
+/// Credential material owned by the caller (used by worker threads).
+pub enum OwnedCredential {
+    Password(String),
+    OAuth2(String),
+}
+
+impl OwnedCredential {
+    pub fn as_credential(&self) -> Credential<'_> {
+        match self {
+            OwnedCredential::Password(password) => Credential::Password(password),
+            OwnedCredential::OAuth2(token) => Credential::OAuth2(token),
+        }
+    }
+}
+
+/// Load the saved secret for an account and, for OAuth accounts, refresh
+/// the access token when it is close to expiry. Never touches the UI.
+pub fn resolve_credential(account: &Account) -> Result<OwnedCredential> {
+    let mut secret = security::load(&account.email)
+        .ok_or_else(|| anyhow!("No saved password or token for {}", account.email))?;
+
+    match account.auth {
+        AuthKind::Password => Ok(OwnedCredential::Password(
+            secret
+                .password
+                .clone()
+                .ok_or_else(|| anyhow!("No saved password for {}", account.email))?,
+        )),
+        AuthKind::OAuth2 => {
+            let endpoints = account
+                .oauth_endpoints()
+                .ok_or_else(|| anyhow!("This provider does not support OAuth"))?;
+            let client_id = account
+                .oauth_client_id
+                .clone()
+                .or_else(|| secret.client_id.clone())
+                .ok_or_else(|| anyhow!("No OAuth client id configured for {}", account.email))?;
+
+            let stale = secret.access_token.is_none() || oauth::needs_refresh(secret.expires_at);
+            if stale {
+                let refresh_token = secret
+                    .refresh_token
+                    .clone()
+                    .ok_or_else(|| anyhow!("Sign in again: no refresh token for {}", account.email))?;
+                let tokens =
+                    oauth::refresh_access_token(&endpoints, &client_id, None, &refresh_token)?;
+                secret.access_token = Some(tokens.access_token.clone());
+                if tokens.refresh_token.is_some() {
+                    secret.refresh_token = tokens.refresh_token;
+                }
+                secret.expires_at = tokens.expires_at;
+                let _ = security::save(&account.email, &secret);
+            }
+
+            Ok(OwnedCredential::OAuth2(
+                secret.access_token.unwrap_or_default(),
+            ))
+        }
+    }
+}
+
 pub struct SyncReport {
     pub folders: usize,
     pub new_messages: usize,
     pub failures: Vec<String>,
 }
 
-type MailSession = imap::Session<native_tls::TlsStream<TcpStream>>;
+pub(super) type MailSession = imap::Session<native_tls::TlsStream<TcpStream>>;
 
 struct XOAuth2<'a> {
     user: &'a str,
@@ -45,7 +109,7 @@ impl<'a> imap::Authenticator for XOAuth2<'a> {
     }
 }
 
-fn connect(account: &Account, credential: &Credential) -> Result<MailSession> {
+pub(super) fn connect(account: &Account, credential: &Credential) -> Result<MailSession> {
     let tls = TlsConnector::builder()
         .build()
         .context("could not initialise TLS")?;

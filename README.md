@@ -41,6 +41,8 @@ fetched automatically by Cargo.
 - Contacts address book with a management window (add/remove), stored in
   SQLite.
 - Local drafts, read/unread, stars, move to Junk/Trash, permanent delete.
+- Read, star and delete/move changes are pushed back to the IMAP server by a
+  background worker (best effort; failures are reported, local state is kept).
 - Mailbox works without any SparkPC account.
 
 ### Provider setup
@@ -62,7 +64,6 @@ fetched automatically by Cargo.
 | 7 | Cross-platform testing, packaging, release | Not started |
 
 Known Phase 2 gaps, deliberately deferred:
-- Read/star changes are local only; they are not pushed back to the IMAP server.
 - No IMAP IDLE push; sync is manual (Sync button).
 - HTML mail is stored but displayed as plain-text fallback until Phase 3.
 - Received attachments are stored but there is no save/open UI yet.
