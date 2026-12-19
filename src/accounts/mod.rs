@@ -17,14 +17,6 @@ pub enum Provider {
 impl Provider {
     pub const ALL: [Provider; 3] = [Provider::Gmail, Provider::Outlook, Provider::Imap];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Provider::Gmail => "Gmail",
-            Provider::Outlook => "Outlook / Hotmail",
-            Provider::Imap => "Other IMAP / SMTP",
-        }
-    }
-
     pub fn as_str(self) -> &'static str {
         match self {
             Provider::Gmail => "gmail",

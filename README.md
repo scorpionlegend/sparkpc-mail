@@ -43,6 +43,8 @@ fetched automatically by Cargo.
 - Local drafts, read/unread, stars, move to Junk/Trash, permanent delete.
 - Read, star and delete/move changes are pushed back to the IMAP server by a
   background worker (best effort; failures are reported, local state is kept).
+- Live new-mail push via IMAP IDLE for the active account, with automatic
+  resynchronization when the server reports a change.
 - Mailbox works without any SparkPC account.
 
 ### Provider setup
@@ -64,7 +66,6 @@ fetched automatically by Cargo.
 | 7 | Cross-platform testing, packaging, release | Not started |
 
 Known Phase 2 gaps, deliberately deferred:
-- No IMAP IDLE push; sync is manual (Sync button).
 - HTML mail is stored but displayed as plain-text fallback until Phase 3.
 - Received attachments are stored but there is no save/open UI yet.
 - The composer is plain text (rich text is Phase 3).

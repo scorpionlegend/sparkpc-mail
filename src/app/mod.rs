@@ -18,6 +18,9 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
 slint::include_modules!();
 
@@ -49,6 +52,8 @@ struct AppState {
     attachments: Vec<PathBuf>,
     online: bool,
     change_tx: std::sync::mpsc::Sender<ChangeMsg>,
+    /// Account id + stop flag of the running IDLE watcher.
+    idle_stop: Option<(i64, Arc<AtomicBool>)>,
 }
 
 fn glyph_for(kind: &str) -> &'static str {
@@ -365,6 +370,108 @@ fn start_change_worker(ui: &MainWindow) -> std::sync::mpsc::Sender<ChangeMsg> {
 }
 
 // ---------------------------------------------------------------------------
+// IMAP IDLE watcher
+// ---------------------------------------------------------------------------
+
+fn stop_idle_watcher(state: &mut AppState) {
+    if let Some((_, stop)) = state.idle_stop.take() {
+        stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Watch the current account's Inbox for new mail. Restarting is safe:
+/// the previous watcher is asked to stop and exits within one wait slice.
+fn start_idle_watcher(ui: &MainWindow, state: &mut AppState) {
+    stop_idle_watcher(state);
+
+    let Some(account) = current_account(state).cloned() else {
+        return;
+    };
+    let remote_inbox = state
+        .folders
+        .iter()
+        .find(|folder| folder.kind == "inbox")
+        .map(|folder| folder.remote_name.clone())
+        .unwrap_or_else(|| "INBOX".to_string());
+
+    let stop = Arc::new(AtomicBool::new(false));
+    state.idle_stop = Some((account.id, stop.clone()));
+
+    let weak = ui.as_weak();
+    let db_path = Database::default_path();
+    std::thread::spawn(move || {
+        let mut last_error = String::new();
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+
+            let account_for_sync = account.clone();
+            let weak_for_sync = weak.clone();
+            let db_path_for_sync = db_path.clone();
+            let keep_going = || !stop.load(Ordering::Relaxed);
+
+            let result = (|| -> Result<()> {
+                let credential = mail::resolve_credential(&account)?;
+                mail::idle::watch_inbox(
+                    &account,
+                    credential.as_credential(),
+                    &remote_inbox,
+                    keep_going,
+                    move || {
+                        let outcome = (|| -> Result<mail::SyncReport> {
+                            let credential = mail::resolve_credential(&account_for_sync)?;
+                            mail::sync_account(
+                                &db_path_for_sync,
+                                &account_for_sync,
+                                credential.as_credential(),
+                            )
+                        })();
+                        let status = match outcome {
+                            Ok(report) => format!(
+                                "New mail · {} new message{}",
+                                report.new_messages,
+                                if report.new_messages == 1 { "" } else { "s" }
+                            ),
+                            Err(error) => format!("Sync failed: {error:#}"),
+                        };
+                        let weak = weak_for_sync.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak.upgrade() {
+                                ui.invoke_sync_finished(status.into());
+                            }
+                        });
+                    },
+                )
+            })();
+
+            match result {
+                Ok(()) => return, // asked to stop
+                Err(error) => {
+                    let text = format!("Live mail check unavailable: {error:#}");
+                    if text != last_error {
+                        last_error = text.clone();
+                        let weak = weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak.upgrade() {
+                                ui.invoke_watch_status(text.into());
+                            }
+                        });
+                    }
+                    // Back off, staying responsive to the stop flag.
+                    for _ in 0..12 {
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_secs(5));
+                    }
+                }
+            }
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
 // Event wiring
 // ---------------------------------------------------------------------------
 
@@ -639,6 +746,15 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
         });
     }
 
+    // Live (IDLE) watcher status
+    {
+        let weak = weak.clone();
+        ui.on_watch_status(move |status| {
+            let ui = weak.unwrap();
+            set_status(&ui, status);
+        });
+    }
+
     // Account switching
     {
         let weak = weak.clone();
@@ -666,6 +782,7 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
                 .or_else(|| st.folders.first())
                 .cloned();
             refresh(&ui, &mut st);
+            start_idle_watcher(&ui, &mut st);
         });
     }
 
@@ -688,6 +805,7 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
             st.folder = None;
             st.selected_id = None;
             refresh(&ui, &mut st);
+            start_idle_watcher(&ui, &mut st);
             ui.set_account_status(format!("Removed {}.", account.email).into());
         });
     }
@@ -718,6 +836,7 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
                         ui.set_account_status(message.into());
                         ui.set_accounts_open(false);
                         refresh(&ui, &mut st);
+                        start_idle_watcher(&ui, &mut st);
                         true
                     }
                     Err(error) => {
@@ -1170,6 +1289,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         attachments: Vec::new(),
         online: false,
         change_tx,
+        idle_stop: None,
     };
 
     // Pick the Inbox of the first account, if one exists.
@@ -1188,7 +1308,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
     let state = Rc::new(RefCell::new(state));
     refresh(&ui, &mut state.borrow_mut());
-    wire_events(&ui, state);
+    wire_events(&ui, state.clone());
+    {
+        let mut st = state.borrow_mut();
+        start_idle_watcher(&ui, &mut st);
+    }
 
     ui.run()
 }

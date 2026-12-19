@@ -31,6 +31,7 @@ pub struct MessageSummary {
     pub date: String,
     pub seen: bool,
     pub flagged: bool,
+    #[allow(dead_code)] // surfaced in the reading pane in Phase 3
     pub has_attachments: bool,
 }
 
@@ -65,6 +66,7 @@ pub struct Contact {
     pub id: i64,
     pub name: String,
     pub address: String,
+    #[allow(dead_code)] // editable in the contacts window in a later phase
     pub notes: String,
 }
 
@@ -185,6 +187,7 @@ impl Database {
         Ok(())
     }
 
+    #[allow(dead_code)] // used by tooling/tests that reopen the store path
     pub fn path(&self) -> Option<PathBuf> {
         self.conn.path().map(PathBuf::from)
     }

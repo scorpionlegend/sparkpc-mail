@@ -5,6 +5,7 @@
 //! never marks mail as read, then parsed and stored locally. UIDVALIDITY
 //! changes reset the affected folder cache.
 
+pub mod idle;
 pub mod mime;
 pub mod push;
 pub mod send;
