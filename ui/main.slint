@@ -7,7 +7,7 @@ import { StatusBar } from "components/status-bar.slint";
 import { ComposePanel } from "components/compose-panel.slint";
 import { AccountsDialog } from "components/accounts-dialog.slint";
 import { ContactsDialog } from "components/contacts-dialog.slint";
-import { ContactEntry, MailFolder, MailMessage } from "types.slint";
+import { ContactEntry, AttachmentEntry, MailFolder, MailMessage } from "types.slint";
 import { Theme } from "themes/theme.slint";
 
 // Re-export the theme global so the Rust side can flip it at runtime.
@@ -31,6 +31,7 @@ export component MainWindow inherits Window {
     in property <string> compose-from: "";
     in property <bool> compose-can-send: false;
     in property <[ContactEntry]> contacts;
+    in property <[AttachmentEntry]> current-attachments;
 
     in-out property <int> selected-message: -1;
     in-out property <int> account-index: 0;
@@ -69,6 +70,8 @@ export component MainWindow inherits Window {
     callback contact-add(string, string);
     callback contact-remove(int);
     callback contacts-close();
+    callback attachment-open(int);
+    callback attachment-save(int);
 
     VerticalLayout {
         spacing: 0;
@@ -115,6 +118,9 @@ export component MainWindow inherits Window {
                     min-height: 160px;
                     has-selection: root.has-selection;
                     message: root.current-message;
+                    attachments: root.current-attachments;
+                    attachment-open(index) => { root.attachment-open(index); }
+                    attachment-save(index) => { root.attachment-save(index); }
                 }
             }
         }

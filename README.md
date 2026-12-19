@@ -45,6 +45,8 @@ fetched automatically by Cargo.
   background worker (best effort; failures are reported, local state is kept).
 - Live new-mail push via IMAP IDLE for the active account, with automatic
   resynchronization when the server reports a change.
+- Received attachments listed in the reading pane with Save (native dialog)
+  and Open (benign types only, via a sanitized temp copy).
 - Mailbox works without any SparkPC account.
 
 ### Provider setup
@@ -67,7 +69,6 @@ fetched automatically by Cargo.
 
 Known Phase 2 gaps, deliberately deferred:
 - HTML mail is stored but displayed as plain-text fallback until Phase 3.
-- Received attachments are stored but there is no save/open UI yet.
 - The composer is plain text (rich text is Phase 3).
 
 ## Project layout

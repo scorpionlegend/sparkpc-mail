@@ -1,11 +1,14 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../themes/theme.slint";
-import { MailMessage } from "../types.slint";
+import { AttachmentEntry, MailMessage } from "../types.slint";
 
 // Reading / preview pane below the message list.
 export component ReadingPane inherits Rectangle {
     in property <bool> has-selection: false;
     in property <MailMessage> message;
+    in property <[AttachmentEntry]> attachments;
+    callback attachment-open(int);
+    callback attachment-save(int);
 
     background: Theme.panel-bg;
     border-width: 1px;
@@ -124,6 +127,90 @@ export component ReadingPane inherits Rectangle {
                     font-size: 13px;
                     color: Theme.text-color;
                     wrap: word-wrap;
+                }
+
+                // Attachments
+                if root.attachments.length > 0 : VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "ATTACHMENTS (\{root.attachments.length})";
+                        font-size: 10px;
+                        font-weight: 700;
+                        color: Theme.text-muted;
+                        height: 20px;
+                        vertical-alignment: bottom;
+                    }
+
+                    for attachment[i] in root.attachments : Rectangle {
+                        height: 32px;
+                        border-radius: 5px;
+                        background: Theme.panel-alt-bg;
+                        border-width: 1px;
+                        border-color: Theme.border-color;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+
+                            Text {
+                                text: "▤";
+                                font-size: 14px;
+                                color: Theme.brand-soft;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: attachment.name;
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.text-color;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: attachment.detail;
+                                font-size: 10px;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                width: 44px;
+                                height: 22px;
+                                border-radius: 4px;
+                                background: open-ta.has-hover ? Theme.toolbar-hover : transparent;
+                                Text {
+                                    text: "Open";
+                                    font-size: 11px;
+                                    color: Theme.brand-soft;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                open-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.attachment-open(i); }
+                                }
+                            }
+                            Rectangle {
+                                width: 44px;
+                                height: 22px;
+                                border-radius: 4px;
+                                background: save-ta.has-hover ? Theme.toolbar-hover : transparent;
+                                Text {
+                                    text: "Save";
+                                    font-size: 11px;
+                                    color: Theme.brand-soft;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                save-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.attachment-save(i); }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

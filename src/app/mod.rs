@@ -104,6 +104,92 @@ fn reload_contacts(ui: &MainWindow, state: &AppState) {
 }
 
 // ---------------------------------------------------------------------------
+// Attachments
+// ---------------------------------------------------------------------------
+
+fn size_label(bytes: usize) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    let bytes_f = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes_f < MB {
+        format!("{:.1} KB", bytes_f / KB)
+    } else {
+        format!("{:.1} MB", bytes_f / MB)
+    }
+}
+
+/// Strip directory components and characters that are invalid in file names.
+fn safe_file_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("attachment");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "attachment".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Only benign content types are handed to the OS default handler. Anything
+/// else (executables, scripts, HTML, SVG) must be saved deliberately first.
+fn is_safe_to_open(mime: &str) -> bool {
+    let mime = mime
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    matches!(
+        mime.as_str(),
+        "image/png"
+            | "image/jpeg"
+            | "image/gif"
+            | "image/webp"
+            | "image/bmp"
+            | "text/plain"
+            | "application/pdf"
+            | "audio/mpeg"
+            | "audio/wav"
+            | "audio/ogg"
+            | "video/mp4"
+            | "video/webm"
+    )
+}
+
+fn attachment_entries(
+    attachments: &[crate::database::StoredAttachment],
+) -> Vec<AttachmentEntry> {
+    attachments
+        .iter()
+        .map(|attachment| AttachmentEntry {
+            name: attachment.filename.as_str().into(),
+            detail: format!("{} · {}", attachment.mime, size_label(attachment.data.len())).into(),
+        })
+        .collect()
+}
+
+fn selected_attachment(
+    state: &AppState,
+    index: i32,
+) -> Option<(i64, crate::database::StoredAttachment)> {
+    let id = state.selected_id?;
+    let message = state.db.message(id).ok().flatten()?;
+    let attachment = message.attachments.get(index.max(0) as usize)?.clone();
+    Some((id, attachment))
+}
+
+// ---------------------------------------------------------------------------
 // Loading data into the UI
 // ---------------------------------------------------------------------------
 
@@ -164,6 +250,7 @@ fn load_messages(ui: &MainWindow, state: &mut AppState) {
         ui.set_messages(ModelRc::new(VecModel::from(Vec::<MailMessage>::new())));
         ui.set_has_selection(false);
         ui.set_selected_message(-1);
+        ui.set_current_attachments(ModelRc::new(VecModel::from(Vec::<AttachmentEntry>::new())));
         ui.set_list_subtitle("Add an account to get started".into());
         return;
     };
@@ -221,11 +308,15 @@ fn load_messages(ui: &MainWindow, state: &mut AppState) {
     match state.selected_id.and_then(|id| state.db.message(id).ok().flatten()) {
         Some(message) => {
             ui.set_current_message(full_message_to_ui(&message));
+            ui.set_current_attachments(ModelRc::new(VecModel::from(attachment_entries(
+                &message.attachments,
+            ))));
             ui.set_has_selection(true);
         }
         None => {
             state.selected_id = None;
             ui.set_has_selection(false);
+            ui.set_current_attachments(ModelRc::new(VecModel::from(Vec::<AttachmentEntry>::new())));
         }
     }
 }
@@ -677,6 +768,65 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
         ui.on_contacts_close(move || {
             let ui = weak.unwrap();
             ui.set_contacts_open(false);
+        });
+    }
+
+    // Attachment save (native file dialog)
+    {
+        let weak = weak.clone();
+        let state = state.clone();
+        ui.on_attachment_save(move |index| {
+            let ui = weak.unwrap();
+            let Some((_, attachment)) = ({
+                let st = state.borrow();
+                selected_attachment(&st, index)
+            }) else {
+                return;
+            };
+            let name = safe_file_name(&attachment.filename);
+            let Some(path) = rfd::FileDialog::new().set_file_name(&name).save_file() else {
+                return;
+            };
+            match std::fs::write(&path, &attachment.data) {
+                Ok(()) => set_status(&ui, format!("Saved attachment to {}.", path.display())),
+                Err(error) => set_status(&ui, format!("Could not save attachment: {error}")),
+            }
+        });
+    }
+
+    // Attachment open (temp copy handed to the OS for benign types only)
+    {
+        let weak = weak.clone();
+        let state = state.clone();
+        ui.on_attachment_open(move |index| {
+            let ui = weak.unwrap();
+            let Some((message_id, attachment)) = ({
+                let st = state.borrow();
+                selected_attachment(&st, index)
+            }) else {
+                return;
+            };
+            if !is_safe_to_open(&attachment.mime) {
+                set_status(
+                    &ui,
+                    "This file type is not opened directly. Use Save and open it deliberately.",
+                );
+                return;
+            }
+            let directory = std::env::temp_dir()
+                .join("sparkpc-mail-attachments")
+                .join(message_id.to_string());
+            let path = directory.join(safe_file_name(&attachment.filename));
+            if let Err(error) =
+                std::fs::create_dir_all(&directory).and_then(|_| std::fs::write(&path, &attachment.data))
+            {
+                set_status(&ui, format!("Could not prepare attachment: {error}"));
+                return;
+            }
+            match open::that(&path) {
+                Ok(()) => set_status(&ui, format!("Opened {}.", path.display())),
+                Err(error) => set_status(&ui, format!("Could not open attachment: {error}")),
+            }
         });
     }
 
@@ -1359,5 +1509,31 @@ mod tests {
         assert_eq!(mime_for_path(std::path::Path::new("a/b/photo.PNG")), "image/png");
         assert_eq!(mime_for_path(std::path::Path::new("notes.txt")), "text/plain");
         assert_eq!(mime_for_path(std::path::Path::new("blob.xyz")), "application/octet-stream");
+    }
+
+    #[test]
+    fn attachment_sizes_are_human_readable() {
+        assert_eq!(size_label(512), "512 B");
+        assert_eq!(size_label(2048), "2.0 KB");
+        assert_eq!(size_label(3 * 1024 * 1024), "3.0 MB");
+    }
+
+    #[test]
+    fn attachment_file_names_are_sanitized() {
+        assert_eq!(safe_file_name("../../evil.exe"), "evil.exe");
+        assert_eq!(safe_file_name("a\\b\\c.txt"), "c.txt");
+        assert_eq!(safe_file_name("bad:name?.txt"), "bad_name_.txt");
+        assert_eq!(safe_file_name(".."), "attachment");
+        assert_eq!(safe_file_name(""), "attachment");
+    }
+
+    #[test]
+    fn only_benign_types_open_directly() {
+        assert!(is_safe_to_open("image/png"));
+        assert!(is_safe_to_open("text/plain; charset=utf-8"));
+        assert!(is_safe_to_open("application/pdf"));
+        assert!(!is_safe_to_open("application/x-msdownload"));
+        assert!(!is_safe_to_open("image/svg+xml"));
+        assert!(!is_safe_to_open("text/html"));
     }
 }
