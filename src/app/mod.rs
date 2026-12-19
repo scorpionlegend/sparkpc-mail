@@ -1,281 +1,191 @@
 //! Application state and the bridge between the Rust backend and the
 //! Slint UI.
 //!
-//! Phase 1 keeps the mailbox in memory and demonstrates the real
-//! interaction loop: folder navigation, search, selection, read state,
-//! stars, junk/trash moves and local drafts. IMAP/SMTP and SQLite replace
-//! the in-memory store in Phase 2 without changing the UI contract.
+//! Phase 2 replaces the in-memory demo mailbox with the SQLite store and
+//! real IMAP/SMTP accounts. Network work runs on worker threads; results
+//! come back to the UI thread through internal Slint callbacks so no
+//! non-Send state ever crosses a thread boundary.
 
+use crate::accounts::{Account, AuthKind, Provider, Security, ServerConfig};
+use crate::database::{Database, MessageSummary, StoredFolder, StoredMessage};
+use crate::mail::{self, Credential};
+use crate::oauth;
+use crate::security;
 use crate::settings::Settings;
+use anyhow::{anyhow, Result};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 slint::include_modules!();
 
-/// The folders shown in the sidebar. Custom folders will join this list
-/// once the SQLite store lands in Phase 2.
-const FOLDERS: [(&str, &str); 6] = [
+/// Folder rows shown before any account exists.
+const STANDARD_FOLDERS: [(&str, &str); 5] = [
     ("Inbox", "✉"),
     ("Drafts", "✎"),
     ("Sent", "→"),
     ("Junk", "⚠"),
     ("Trash", "✕"),
-    ("Archive", "▣"),
 ];
 
-#[derive(Clone)]
-struct MailItem {
-    id: usize,
-    folder: String,
-    subject: String,
-    sender: String,
-    address: String,
-    preview: String,
-    body: String,
-    date: String,
-    unread: bool,
-    starred: bool,
+enum OwnedCredential {
+    Password(String),
+    OAuth2(String),
+}
+
+impl OwnedCredential {
+    fn as_credential(&self) -> Credential<'_> {
+        match self {
+            OwnedCredential::Password(password) => Credential::Password(password),
+            OwnedCredential::OAuth2(token) => Credential::OAuth2(token),
+        }
+    }
 }
 
 struct AppState {
-    items: Vec<MailItem>,
-    folder: String,
-    search: String,
+    db: Database,
     settings: Settings,
-    /// Ids of the items matching folder + search, in display order.
-    filtered: Vec<usize>,
-    /// Id of the selected message, if any.
-    selected: Option<usize>,
+    accounts: Vec<Account>,
+    account_index: usize,
+    folders: Vec<StoredFolder>,
+    folder: Option<StoredFolder>,
+    summaries: Vec<MessageSummary>,
+    selected_id: Option<i64>,
+    search: String,
+    attachments: Vec<PathBuf>,
+    online: bool,
 }
 
-fn mail(
-    id: usize,
-    folder: &str,
-    sender: &str,
-    address: &str,
-    subject: &str,
-    preview: &str,
-    body: &str,
-    date: &str,
-    unread: bool,
-    starred: bool,
-) -> MailItem {
-    MailItem {
-        id,
-        folder: folder.to_string(),
-        subject: subject.to_string(),
-        sender: sender.to_string(),
-        address: address.to_string(),
-        preview: preview.to_string(),
-        body: body.to_string(),
-        date: date.to_string(),
-        unread,
-        starred,
+fn glyph_for(kind: &str) -> &'static str {
+    match kind {
+        "inbox" => "✉",
+        "drafts" => "✎",
+        "sent" => "→",
+        "junk" => "⚠",
+        "trash" => "✕",
+        "archive" => "▣",
+        _ => "▤",
     }
 }
 
-fn seed_mailbox() -> Vec<MailItem> {
-    vec![
-        mail(
-            1,
-            "Inbox",
-            "SparkPC Mail Team",
-            "hello@sparkpc.example",
-            "Welcome to SparkPC Mail",
-            "Your new mailbox is installed. Here is what works today…",
-            "Hi there,\n\nWelcome to SparkPC Mail! This is the Phase 1 foundation build: the window, folders, message list, reading pane, search and theme switching are live.\n\nEmail sync (IMAP/SMTP), accounts and OAuth arrive in Phase 2. The composer, stationery and animations follow in Phases 3 and 4, and the Community Store in Phase 5.\n\nYour mailbox is fully usable without a SparkPC account.\n\n— The SparkPC Mail Team",
-            "9:42 AM",
-            true,
-            true,
-        ),
-        mail(
-            2,
-            "Inbox",
-            "Maggie Holloway",
-            "maggie@postcardpals.example",
-            "Your dancing snowman stationery is ready",
-            "I finished the winter set - three backgrounds and a matching notifier…",
-            "Hey!\n\nI finished the winter stationery set: three backgrounds, a frosty border and a dancing snowman notifier with jingle-bell sound.\n\nCan't wait to see it in the composer once stationery support lands. I'll bring the .impack file to the next coffee chat.\n\nMaggie",
-            "8:15 AM",
-            true,
-            false,
-        ),
-        mail(
-            3,
-            "Inbox",
-            "Devon Park",
-            "devon@example.com",
-            "Weekend photo walk?",
-            "The old rail bridge is supposed to be gorgeous at sunrise…",
-            "The old rail bridge is supposed to be gorgeous at sunrise. Want to meet at the north gate around 6:30 on Saturday?\n\nBring the good lens and I'll bring coffee.\n\nDevon",
-            "Yesterday",
-            false,
-            false,
-        ),
-        mail(
-            4,
-            "Inbox",
-            "Community Store Updates",
-            "store@sparkpc.example",
-            "Creator spotlight: animated emoticons",
-            "This week's featured packs, plus how to prepare your own uploads…",
-            "This week in the SparkPC Mail Community Store:\n\n• Three new animated emoticon packs\n• A classic desktop theme for nostalgic afternoons\n• Creator interview: how to design a notifier that says hello\n\nBrowsing and installing creations will never require an account. Uploading your own work is handled on the SparkPC Mail website.\n\nSee you in the store!",
-            "Yesterday",
-            false,
-            true,
-        ),
-        mail(
-            5,
-            "Inbox",
-            "Nina Alvarez",
-            "nina@example.com",
-            "Recipe: cinnamon rolls for the office",
-            "I finally wrote down grandma's recipe. Bring an appetite…",
-            "I finally wrote down grandma's recipe:\n\nDough: 4 cups flour, 1 cup warm milk, 1 packet yeast, 2 eggs, 4 tbsp butter, 3 tbsp sugar, a pinch of salt.\n\nFilling: brown sugar, cinnamon, softened butter. Roll, slice, rest 40 minutes, bake at 350°F for 22 minutes.\n\nFrosting while warm. Bring an appetite on Monday!\n\nNina",
-            "Mon",
-            false,
-            false,
-        ),
-        mail(
-            6,
-            "Drafts",
-            "You (draft)",
-            "devon@example.com",
-            "Re: Weekend photo walk?",
-            "Sounds great - see you at the north gate…",
-            "Sounds great - see you at the north gate at 6:30.\n\nI'll bring the tripod.",
-            "Just now",
-            false,
-            false,
-        ),
-        mail(
-            7,
-            "Sent",
-            "You",
-            "grandpa@example.com",
-            "Birthday e-card for Grandpa",
-            "Happy birthday! I picked the animated card with the fireworks…",
-            "Happy birthday, Grandpa!\n\nI picked the animated card with the fireworks and the little dog that barks the tune. Hope it made you smile.\n\nSee you Sunday for cake.\n\nLove, Sam",
-            "Sun",
-            false,
-            false,
-        ),
-        mail(
-            8,
-            "Junk",
-            "Totally Legit Deals",
-            "win@not-a-scam.example",
-            "You have won a lifetime supply of pixels",
-            "Congratulations! Claim your 4096 free pixels today…",
-            "Congratulations, lucky winner!\n\nYou have won a lifetime supply of pixels. Reply with your bank details, your shoe size and the name of your first pet to claim.\n\nThis message was definitely not sent to everyone.",
-            "Sat",
-            true,
-            false,
-        ),
-        mail(
-            9,
-            "Trash",
-            "Desktop Digest",
-            "news@desktopdigest.example",
-            "Old newsletter - wallpapers of the month",
-            "Ten beige wallpapers and a screensaver from 2004…",
-            "Ten beige wallpapers, a bouncing screensaver and a CD-ROM offer you can't refuse.\n\n(Old newsletter kept for nostalgia.)",
-            "Last week",
-            false,
-            false,
-        ),
-        mail(
-            10,
-            "Archive",
-            "Maggie Holloway",
-            "maggie@postcardpals.example",
-            "Animated notifier pack ideas",
-            "A sleepy cat, a popping envelope, and a robot that waves…",
-            "Three notifier ideas for when the animation engine is ready:\n\n1. A sleepy cat that stretches when mail arrives.\n2. An envelope that pops open with confetti.\n3. A little robot that waves and beeps.\n\nEach one would ship as an .impack with a declarative animation definition - no scripts, just frames and timing.\n\nMaggie",
-            "Last week",
-            false,
-            true,
-        ),
-    ]
+fn current_account(state: &AppState) -> Option<&Account> {
+    state.accounts.get(state.account_index)
 }
 
-fn to_ui(item: &MailItem) -> MailMessage {
-    MailMessage {
-        id: item.id as i32,
-        folder: item.folder.as_str().into(),
-        subject: item.subject.as_str().into(),
-        sender: item.sender.as_str().into(),
-        address: item.address.as_str().into(),
-        preview: item.preview.as_str().into(),
-        body: item.body.as_str().into(),
-        date: item.date.as_str().into(),
-        unread: item.unread,
-        starred: item.starred,
+fn account_labels(accounts: &[Account]) -> Vec<SharedString> {
+    if accounts.is_empty() {
+        vec![SharedString::from("No account")]
+    } else {
+        accounts
+            .iter()
+            .map(|account| SharedString::from(account.label()))
+            .collect()
     }
 }
 
-fn folder_model(state: &AppState) -> ModelRc<MailFolder> {
-    let folders: Vec<MailFolder> = FOLDERS
-        .iter()
-        .map(|(name, glyph)| {
-            let items = state.items.iter().filter(|m| m.folder == *name);
-            let mut unread = 0;
-            let mut total = 0;
-            for item in items {
-                total += 1;
-                if item.unread {
-                    unread += 1;
-                }
-            }
-            MailFolder {
+fn set_status(ui: &MainWindow, text: impl Into<SharedString>) {
+    ui.set_status_text(text.into());
+}
+
+// ---------------------------------------------------------------------------
+// Loading data into the UI
+// ---------------------------------------------------------------------------
+
+fn reload_accounts(ui: &MainWindow, state: &mut AppState) {
+    state.accounts = state.db.accounts().unwrap_or_default();
+    if state.account_index >= state.accounts.len() {
+        state.account_index = 0;
+    }
+    ui.set_accounts(ModelRc::new(VecModel::from(account_labels(&state.accounts))));
+    ui.set_account_index(state.account_index as i32);
+    if let Some(account) = current_account(state) {
+        ui.set_compose_from(account.label().into());
+        ui.set_compose_can_send(true);
+    } else {
+        ui.set_compose_from("No account configured".into());
+        ui.set_compose_can_send(false);
+    }
+}
+
+fn load_folder_list(ui: &MainWindow, state: &mut AppState) {
+    let folders: Vec<MailFolder> = match current_account(state) {
+        Some(account) => {
+            state.folders = state.db.folders(account.id).unwrap_or_default();
+            state
+                .folders
+                .iter()
+                .map(|folder| {
+                    let (total, unread) = state.db.folder_counts(folder.id).unwrap_or((0, 0));
+                    MailFolder {
+                        name: folder.name.clone().into(),
+                        glyph: glyph_for(&folder.kind).into(),
+                        unread: unread as i32,
+                        total: total as i32,
+                    }
+                })
+                .collect()
+        }
+        None => STANDARD_FOLDERS
+            .iter()
+            .map(|(name, glyph)| MailFolder {
                 name: (*name).into(),
                 glyph: (*glyph).into(),
-                unread,
-                total,
-            }
-        })
-        .collect();
-    ModelRc::new(VecModel::from(folders))
+                unread: 0,
+                total: 0,
+            })
+            .collect(),
+    };
+    ui.set_folders(ModelRc::new(VecModel::from(folders)));
+    if let Some(folder) = &state.folder {
+        ui.set_selected_folder(folder.name.as_str().into());
+    }
 }
 
-fn visible_ids(state: &AppState) -> Vec<usize> {
-    let query = state.search.trim().to_lowercase();
-    state
-        .items
-        .iter()
-        .filter(|m| m.folder == state.folder)
-        .filter(|m| {
-            query.is_empty()
-                || m.subject.to_lowercase().contains(&query)
-                || m.sender.to_lowercase().contains(&query)
-                || m.preview.to_lowercase().contains(&query)
-        })
-        .map(|m| m.id)
-        .collect()
-}
+fn load_messages(ui: &MainWindow, state: &mut AppState) {
+    let Some(account) = current_account(state).cloned() else {
+        state.summaries.clear();
+        state.selected_id = None;
+        ui.set_messages(ModelRc::new(VecModel::from(Vec::<MailMessage>::new())));
+        ui.set_has_selection(false);
+        ui.set_selected_message(-1);
+        ui.set_list_subtitle("Add an account to get started".into());
+        return;
+    };
 
-fn item_by_id(state: &AppState, id: usize) -> Option<&MailItem> {
-    state.items.iter().find(|m| m.id == id)
-}
+    if !state.search.trim().is_empty() {
+        state.summaries = state.db.search(account.id, state.search.trim()).unwrap_or_default();
+    } else if let Some(folder) = &state.folder {
+        state.summaries = state.db.messages(folder.id).unwrap_or_default();
+    } else {
+        state.summaries.clear();
+    }
 
-/// Rebuild every UI model from the current state. This is the single place
-/// where Rust state flows into Slint, which keeps the UI declarative.
-fn refresh(ui: &MainWindow, state: &mut AppState) {
-    state.filtered = visible_ids(state);
+    if let Some(id) = state.selected_id {
+        if !state.summaries.iter().any(|m| m.id == id) {
+            state.selected_id = None;
+        }
+    }
 
     let messages: Vec<MailMessage> = state
-        .filtered
+        .summaries
         .iter()
-        .filter_map(|id| item_by_id(state, *id))
-        .map(to_ui)
+        .map(|summary| MailMessage {
+            id: summary.id as i32,
+            folder: SharedString::new(),
+            subject: summary.subject.as_str().into(),
+            sender: summary.sender.as_str().into(),
+            address: summary.sender_address.as_str().into(),
+            preview: summary.preview.as_str().into(),
+            body: SharedString::new(),
+            date: summary.date.as_str().into(),
+            unread: !summary.seen,
+            starred: summary.flagged,
+        })
         .collect();
     let total = messages.len();
     let unread = messages.iter().filter(|m| m.unread).count();
-
     ui.set_messages(ModelRc::new(VecModel::from(messages)));
-    ui.set_folders(folder_model(state));
-    ui.set_selected_folder(state.folder.as_str().into());
     ui.set_list_subtitle(
         format!(
             "{} message{} · {} unread",
@@ -287,45 +197,120 @@ fn refresh(ui: &MainWindow, state: &mut AppState) {
     );
 
     let index = state
-        .selected
-        .and_then(|id| state.filtered.iter().position(|x| *x == id));
+        .selected_id
+        .and_then(|id| state.summaries.iter().position(|m| m.id == id))
+        .map(|i| i as i32)
+        .unwrap_or(-1);
+    ui.set_selected_message(index);
 
-    match index {
-        Some(index) => {
-            ui.set_selected_message(index as i32);
-            if let Some(item) = state.selected.and_then(|id| item_by_id(state, id)) {
-                ui.set_current_message(to_ui(item));
-                ui.set_has_selection(true);
-            }
+    match state.selected_id.and_then(|id| state.db.message(id).ok().flatten()) {
+        Some(message) => {
+            ui.set_current_message(full_message_to_ui(&message));
+            ui.set_has_selection(true);
         }
         None => {
-            state.selected = None;
-            ui.set_selected_message(-1);
+            state.selected_id = None;
             ui.set_has_selection(false);
         }
     }
-
-    ui.set_status_text(
-        format!(
-            "{} · {} message{} · {} unread · demo mailbox, no account connected",
-            state.folder,
-            total,
-            if total == 1 { "" } else { "s" },
-            unread
-        )
-        .into(),
-    );
 }
 
-fn hint_for(action: &str) -> &'static str {
-    match action {
-        "reply" | "forward" => "Reply and Forward arrive with the composer (Phase 3).",
-        "contacts" => "Contact management arrives with the account layer (Phase 2).",
-        "store" => "The Community Store arrives in Phase 5.",
-        "settings" => "A settings window is planned for a later phase.",
-        _ => "Not available yet.",
+fn full_message_to_ui(message: &StoredMessage) -> MailMessage {
+    MailMessage {
+        id: message.id as i32,
+        folder: SharedString::new(),
+        subject: message.subject.as_str().into(),
+        sender: message.sender.as_str().into(),
+        address: message.sender_address.as_str().into(),
+        preview: SharedString::new(),
+        body: message.body_text.as_str().into(),
+        date: message.date.as_str().into(),
+        unread: !message.seen,
+        starred: message.flagged,
     }
 }
+
+fn refresh(ui: &MainWindow, state: &mut AppState) {
+    reload_accounts(ui, state);
+    load_folder_list(ui, state);
+    load_messages(ui, state);
+    ui.set_online(state.online);
+    update_status(ui, state);
+}
+
+fn update_status(ui: &MainWindow, state: &AppState) {
+    let text = if let Some(account) = current_account(state) {
+        match &state.folder {
+            Some(folder) => {
+                let (total, unread) = state.db.folder_counts(folder.id).unwrap_or((0, 0));
+                format!(
+                    "{} · {} message{} · {} unread · {}",
+                    folder.name,
+                    total,
+                    if total == 1 { "" } else { "s" },
+                    unread,
+                    account.email
+                )
+            }
+            None => format!("{} · no folder selected", account.email),
+        }
+    } else {
+        "No account configured. Open Settings to add one.".to_string()
+    };
+    set_status(ui, text);
+}
+
+// ---------------------------------------------------------------------------
+// Credentials
+// ---------------------------------------------------------------------------
+
+fn resolve_credential(account: &Account) -> Result<OwnedCredential> {
+    let mut secret = security::load(&account.email)
+        .ok_or_else(|| anyhow!("No saved password or token for {}", account.email))?;
+
+    match account.auth {
+        AuthKind::Password => Ok(OwnedCredential::Password(
+            secret
+                .password
+                .clone()
+                .ok_or_else(|| anyhow!("No saved password for {}", account.email))?,
+        )),
+        AuthKind::OAuth2 => {
+            let endpoints = account
+                .oauth_endpoints()
+                .ok_or_else(|| anyhow!("This provider does not support OAuth"))?;
+            let client_id = account
+                .oauth_client_id
+                .clone()
+                .or_else(|| secret.client_id.clone())
+                .ok_or_else(|| anyhow!("No OAuth client id configured for {}", account.email))?;
+
+            let stale = secret.access_token.is_none() || oauth::needs_refresh(secret.expires_at);
+            if stale {
+                let refresh_token = secret
+                    .refresh_token
+                    .clone()
+                    .ok_or_else(|| anyhow!("Sign in again: no refresh token for {}", account.email))?;
+                let tokens =
+                    oauth::refresh_access_token(&endpoints, &client_id, None, &refresh_token)?;
+                secret.access_token = Some(tokens.access_token.clone());
+                if tokens.refresh_token.is_some() {
+                    secret.refresh_token = tokens.refresh_token;
+                }
+                secret.expires_at = tokens.expires_at;
+                let _ = security::save(&account.email, &secret);
+            }
+
+            Ok(OwnedCredential::OAuth2(
+                secret.access_token.unwrap_or_default(),
+            ))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Event wiring
+// ---------------------------------------------------------------------------
 
 fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
     let weak = ui.as_weak();
@@ -334,15 +319,19 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
     {
         let weak = weak.clone();
         let state = state.clone();
-        ui.on_folder_selected(move |folder| {
+        ui.on_folder_selected(move |name| {
             let ui = weak.unwrap();
             let mut st = state.borrow_mut();
-            st.folder = folder.to_string();
-            st.selected = None;
+            if current_account(&st).is_none() {
+                set_status(&ui, "Add an account first (Settings).");
+                return;
+            }
+            st.folder = st.folders.iter().find(|f| f.name == name.as_str()).cloned();
+            st.selected_id = None;
             st.search.clear();
-            st.settings.last_folder = st.folder.clone();
-            st.settings.save();
             ui.set_search_text(SharedString::new());
+            st.settings.last_folder = name.to_string();
+            st.settings.save();
             refresh(&ui, &mut st);
         });
     }
@@ -355,45 +344,45 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
             let ui = weak.unwrap();
             let mut st = state.borrow_mut();
             st.search = text.to_string();
-            st.selected = None;
+            st.selected_id = None;
             refresh(&ui, &mut st);
         });
     }
 
-    // Selecting a message marks it read (like opening it in the reader).
+    // Message selection
     {
         let weak = weak.clone();
         let state = state.clone();
         ui.on_message_selected(move |index| {
             let ui = weak.unwrap();
             let mut st = state.borrow_mut();
-            if let Some(id) = st.filtered.get(index.max(0) as usize).copied() {
-                st.selected = Some(id);
-                if let Some(item) = st.items.iter_mut().find(|m| m.id == id) {
-                    item.unread = false;
-                }
-                refresh(&ui, &mut st);
+            let Some(summary) = st.summaries.get(index.max(0) as usize).cloned() else {
+                return;
+            };
+            st.selected_id = Some(summary.id);
+            if !summary.seen {
+                let _ = st.db.set_seen(summary.id, true);
             }
+            refresh(&ui, &mut st);
         });
     }
 
-    // Star / favourite toggle
+    // Star toggle
     {
         let weak = weak.clone();
         let state = state.clone();
         ui.on_star_toggled(move |index| {
             let ui = weak.unwrap();
             let mut st = state.borrow_mut();
-            if let Some(id) = st.filtered.get(index.max(0) as usize).copied() {
-                if let Some(item) = st.items.iter_mut().find(|m| m.id == id) {
-                    item.starred = !item.starred;
-                }
-                refresh(&ui, &mut st);
-            }
+            let Some(summary) = st.summaries.get(index.max(0) as usize).cloned() else {
+                return;
+            };
+            let _ = st.db.set_flagged(summary.id, !summary.flagged);
+            refresh(&ui, &mut st);
         });
     }
 
-    // Theme switching (persisted)
+    // Theme
     {
         let weak = weak.clone();
         let state = state.clone();
@@ -406,103 +395,583 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
         });
     }
 
-    // Toolbar actions
+    // Toolbar
     {
         let weak = weak.clone();
         let state = state.clone();
         ui.on_toolbar_action(move |action| {
             let ui = weak.unwrap();
             let mut st = state.borrow_mut();
-            let target = match action.as_str() {
-                "delete" => Some("Trash"),
-                "junk" => Some("Junk"),
-                _ => None,
-            };
-
-            if let Some(target) = target {
-                let Some(id) = st.selected else {
-                    ui.set_status_text("Select a message first.".into());
+            match action.as_str() {
+                "settings" => {
+                    ui.set_accounts_open(true);
                     return;
-                };
-
-                let in_trash = st
-                    .items
-                    .iter()
-                    .find(|m| m.id == id)
-                    .map(|m| m.folder == "Trash")
-                    .unwrap_or(false);
-
-                if action == "delete" && in_trash {
-                    st.items.retain(|m| m.id != id);
-                    st.selected = None;
-                    refresh(&ui, &mut st);
-                    ui.set_status_text("Message deleted permanently.".into());
-                } else {
-                    if let Some(item) = st.items.iter_mut().find(|m| m.id == id) {
-                        item.folder = target.to_string();
-                        item.unread = false;
-                    }
-                    st.selected = None;
-                    refresh(&ui, &mut st);
-                    ui.set_status_text(format!("Moved to {}.", target).into());
                 }
-                return;
+                "delete" | "junk" => {
+                    act_on_selected(&ui, &mut st, action.as_str());
+                    return;
+                }
+                "reply" | "forward" => {
+                    set_status(&ui, "Reply and Forward arrive with the rich composer (Phase 3).");
+                }
+                "contacts" => {
+                    set_status(&ui, "The contacts window is coming later in Phase 2.");
+                }
+                "store" => {
+                    set_status(&ui, "The Community Store arrives in Phase 5.");
+                }
+                _ => {}
             }
-
-            ui.set_status_text(hint_for(action.as_str()).into());
         });
     }
 
-    // Sidebar quick links share the toolbar's phase hints for now.
+    // Sidebar quick links
     {
         let weak = weak.clone();
         ui.on_quick_link(move |name| {
             let ui = weak.unwrap();
-            ui.set_status_text(hint_for(name.as_str()).into());
+            match name.as_str() {
+                "settings" => ui.set_accounts_open(true),
+                "contacts" => set_status(&ui, "The contacts window is coming later in Phase 2."),
+                "store" => set_status(&ui, "The Community Store arrives in Phase 5."),
+                _ => {}
+            }
         });
     }
 
-    // Saving a draft from the Phase 1 composer shell.
+    // Sync (network + database work happens on a worker thread)
+    {
+        let weak = weak.clone();
+        let state = state.clone();
+        ui.on_sync_clicked(move || {
+            let ui = weak.unwrap();
+            let st = state.borrow();
+            let Some(account) = current_account(&st).cloned() else {
+                set_status(&ui, "Add an account first (Settings).");
+                return;
+            };
+            set_status(&ui, format!("Syncing {}…", account.email));
+            let db_path = Database::default_path();
+            let weak = weak.clone();
+            std::thread::spawn(move || {
+                let outcome = (|| -> Result<mail::SyncReport> {
+                    let credential = resolve_credential(&account)?;
+                    mail::sync_account(&db_path, &account, credential.as_credential())
+                })();
+                let status = match outcome {
+                    Ok(report) => {
+                        let mut text = format!(
+                            "Synced {} folders · {} new message{}",
+                            report.folders,
+                            report.new_messages,
+                            if report.new_messages == 1 { "" } else { "s" }
+                        );
+                        if !report.failures.is_empty() {
+                            text.push_str(&format!(" · {} folder(s) failed", report.failures.len()));
+                        }
+                        text
+                    }
+                    Err(error) => format!("Sync failed: {error:#}"),
+                };
+                slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_sync_finished(status.into());
+                    }
+                })
+                .ok();
+            });
+        });
+    }
+
+    // Sync finished (back on the UI thread)
+    {
+        let weak = weak.clone();
+        let state = state.clone();
+        ui.on_sync_finished(move |status| {
+            let ui = weak.unwrap();
+            let mut st = state.borrow_mut();
+            st.online = !status.starts_with("Sync failed");
+            refresh(&ui, &mut st);
+            set_status(&ui, status);
+        });
+    }
+
+    // Account switching
+    {
+        let weak = weak.clone();
+        let state = state.clone();
+        ui.on_account_changed(move |index| {
+            let ui = weak.unwrap();
+            let mut st = state.borrow_mut();
+            if index < 0 || index as usize >= st.accounts.len() {
+                return;
+            }
+            st.account_index = index as usize;
+            st.folder = None;
+            st.selected_id = None;
+            st.search.clear();
+            ui.set_search_text(SharedString::new());
+
+            let account_id = current_account(&st).map(|a| a.id);
+            st.folders = account_id
+                .and_then(|id| st.db.folders(id).ok())
+                .unwrap_or_default();
+            st.folder = st
+                .folders
+                .iter()
+                .find(|f| f.kind == "inbox")
+                .or_else(|| st.folders.first())
+                .cloned();
+            refresh(&ui, &mut st);
+        });
+    }
+
+    // Remove an account
+    {
+        let weak = weak.clone();
+        let state = state.clone();
+        ui.on_account_remove(move |index| {
+            let ui = weak.unwrap();
+            let mut st = state.borrow_mut();
+            let Some(account) = st.accounts.get(index.max(0) as usize).cloned() else {
+                return;
+            };
+            if let Err(error) = st.db.delete_account(account.id) {
+                ui.set_account_status(format!("Could not remove account: {error}").into());
+                return;
+            }
+            security::delete(&account.email);
+            st.account_index = 0;
+            st.folder = None;
+            st.selected_id = None;
+            refresh(&ui, &mut st);
+            ui.set_account_status(format!("Removed {}.", account.email).into());
+        });
+    }
+
+    // Save an account from the dialog
+    {
+        let weak = weak.clone();
+        let state = state.clone();
+        ui.on_account_save(move |provider_index, email, name, password, client_id, imap_host, imap_port, imap_starttls, smtp_host, smtp_port, smtp_starttls| {
+            let ui = weak.unwrap();
+            let saved = {
+                let mut st = state.borrow_mut();
+                match save_account(
+                    &mut st,
+                    provider_index,
+                    email.as_str(),
+                    name.as_str(),
+                    password.as_str(),
+                    client_id.as_str(),
+                    imap_host.as_str(),
+                    imap_port.as_str(),
+                    imap_starttls,
+                    smtp_host.as_str(),
+                    smtp_port.as_str(),
+                    smtp_starttls,
+                ) {
+                    Ok(message) => {
+                        ui.set_account_status(message.into());
+                        ui.set_accounts_open(false);
+                        refresh(&ui, &mut st);
+                        true
+                    }
+                    Err(error) => {
+                        ui.set_account_status(format!("{error}").into());
+                        false
+                    }
+                }
+            };
+            // Start the first sync outside the state borrow.
+            if saved {
+                ui.invoke_sync_clicked();
+            }
+        });
+    }
+
+    // OAuth sign-in (browser flow on a worker thread)
+    {
+        let weak = weak.clone();
+        ui.on_oauth_signin(move |provider_index, email, client_id| {
+            let ui = weak.unwrap();
+            let provider = Provider::ALL
+                .get(provider_index.max(0) as usize)
+                .copied()
+                .unwrap_or(Provider::Imap);
+            let Some(endpoints) = provider.preset().oauth else {
+                ui.set_account_status("This provider does not support OAuth sign-in.".into());
+                return;
+            };
+            let email = email.to_string();
+            let client_id = client_id.to_string();
+            if email.trim().is_empty() || client_id.trim().is_empty() {
+                ui.set_account_status("Enter the email address and OAuth client id first.".into());
+                return;
+            }
+            ui.set_account_status("Opening the browser for sign-in…".into());
+            let weak = weak.clone();
+            std::thread::spawn(move || {
+                let outcome = oauth::run_authorization_flow(&endpoints, &client_id, None);
+                let status = match outcome {
+                    Ok(tokens) => {
+                        let mut secret = security::load(&email).unwrap_or_default();
+                        secret.access_token = Some(tokens.access_token);
+                        if tokens.refresh_token.is_some() {
+                            secret.refresh_token = tokens.refresh_token;
+                        }
+                        secret.expires_at = tokens.expires_at;
+                        secret.client_id = Some(client_id);
+                        match security::save(&email, &secret) {
+                            Ok(()) => format!("Signed in as {email}. Now click Save account."),
+                            Err(error) => format!("Signed in, but storing the token failed: {error}"),
+                        }
+                    }
+                    Err(error) => format!("Sign-in failed: {error:#}"),
+                };
+                slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_oauth_finished(status.into());
+                    }
+                })
+                .ok();
+            });
+        });
+    }
+
+    // OAuth finished (UI thread)
+    {
+        let weak = weak.clone();
+        ui.on_oauth_finished(move |status| {
+            let ui = weak.unwrap();
+            ui.set_account_status(status);
+        });
+    }
+
+    // Accounts dialog close
+    {
+        let weak = weak.clone();
+        ui.on_accounts_close(move || {
+            let ui = weak.unwrap();
+            ui.set_accounts_open(false);
+        });
+    }
+
+    // Attach files
+    {
+        let weak = weak.clone();
+        let state = state.clone();
+        ui.on_attach_files(move || {
+            let ui = weak.unwrap();
+            let files = rfd::FileDialog::new()
+                .set_title("Attach files")
+                .pick_files()
+                .unwrap_or_default();
+            if files.is_empty() {
+                return;
+            }
+            let mut st = state.borrow_mut();
+            st.attachments.extend(files);
+            let names: Vec<SharedString> = st
+                .attachments
+                .iter()
+                .filter_map(|path| path.file_name().map(|n| SharedString::from(n.to_string_lossy().to_string())))
+                .collect();
+            ui.set_attachment_names(ModelRc::new(VecModel::from(names)));
+        });
+    }
+
+    // Send mail (SMTP on a worker thread)
+    {
+        let weak = weak.clone();
+        let state = state.clone();
+        ui.on_send_mail(move |to, subject, body| {
+            let ui = weak.unwrap();
+            let st = state.borrow();
+            let Some(account) = current_account(&st).cloned() else {
+                set_status(&ui, "Add an account before sending mail.");
+                return;
+            };
+            let recipients: Vec<String> = to
+                .split([',', ';'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            if recipients.is_empty() {
+                set_status(&ui, "Add at least one recipient.");
+                return;
+            }
+            let outgoing = mail::send::OutgoingMessage {
+                to: recipients,
+                subject: subject.to_string(),
+                text: body.to_string(),
+                attachments: st
+                    .attachments
+                    .iter()
+                    .map(|path| {
+                        let filename = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "attachment".into());
+                        let mime = mime_for_path(path);
+                        let data = std::fs::read(path).unwrap_or_default();
+                        mail::send::OutgoingAttachment { filename, mime, data }
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let db_path = Database::default_path();
+            set_status(&ui, format!("Sending via {}…", account.smtp.host));
+            let weak = weak.clone();
+            std::thread::spawn(move || {
+                let outcome = (|| -> Result<()> {
+                    let credential = resolve_credential(&account)?;
+                    let raw = mail::send::send(&account, &credential.as_credential(), &outgoing)?;
+                    if let Err(error) = mail::append_to_sent(&db_path, &account, credential.as_credential(), &raw) {
+                        return Err(anyhow!("Message sent, but saving the Sent copy failed: {error:#}"));
+                    }
+                    Ok(())
+                })();
+                let status = match outcome {
+                    Ok(()) => "Message sent.".to_string(),
+                    Err(error) => format!("{error:#}"),
+                };
+                slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_send_finished(status.into());
+                    }
+                })
+                .ok();
+            });
+        });
+    }
+
+    // Send finished (UI thread)
+    {
+        let weak = weak.clone();
+        let state = state.clone();
+        ui.on_send_finished(move |status| {
+            let ui = weak.unwrap();
+            let mut st = state.borrow_mut();
+            st.attachments.clear();
+            ui.set_attachment_names(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+            load_messages(&ui, &mut st);
+            set_status(&ui, status);
+        });
+    }
+
+    // Save draft
     {
         let weak = weak.clone();
         let state = state.clone();
         ui.on_save_draft(move |to, subject, body| {
             let ui = weak.unwrap();
             let mut st = state.borrow_mut();
-
-            let id = st.items.iter().map(|m| m.id).max().unwrap_or(0) + 1;
-            let subject = if subject.trim().is_empty() {
-                "(no subject)".to_string()
-            } else {
-                subject.to_string()
+            let Some(account) = current_account(&st).cloned() else {
+                set_status(&ui, "Add an account before saving drafts.");
+                return;
             };
-            let preview: String = body
-                .chars()
-                .take(70)
-                .collect::<String>()
-                .replace(['\n', '\r'], " ");
-
-            st.items.push(MailItem {
-                id,
-                folder: "Drafts".to_string(),
-                subject,
-                sender: "You (draft)".to_string(),
-                address: to.to_string(),
-                preview,
-                body: body.to_string(),
-                date: "Just now".to_string(),
-                unread: false,
-                starred: false,
-            });
-
-            st.folder = "Drafts".to_string();
-            st.selected = Some(id);
-            st.settings.last_folder = st.folder.clone();
-            st.settings.save();
-            refresh(&ui, &mut st);
+            let Some(drafts) = st.db.folder_by_kind(account.id, "drafts").ok().flatten() else {
+                set_status(&ui, "No Drafts folder found yet. Sync the account first.");
+                return;
+            };
+            let message = StoredMessage {
+                subject: if subject.trim().is_empty() {
+                    "(no subject)".into()
+                } else {
+                    subject.to_string()
+                },
+                sender: "You (draft)".into(),
+                sender_address: account.email.clone(),
+                recipients: to.to_string(),
+                date: "Just now".into(),
+                body_text: body.to_string(),
+                ..Default::default()
+            };
+            match st.db.insert_message(drafts.id, &message) {
+                Ok(_) => {
+                    st.folder = Some(drafts);
+                    st.selected_id = None;
+                    refresh(&ui, &mut st);
+                    set_status(&ui, "Draft saved.");
+                }
+                Err(error) => set_status(&ui, format!("Could not save draft: {error}")),
+            }
         });
     }
 }
+
+/// Move the selected message to Junk/Trash, or delete permanently from Trash.
+fn act_on_selected(ui: &MainWindow, state: &mut AppState, action: &str) {
+    let Some(id) = state.selected_id else {
+        set_status(ui, "Select a message first.");
+        return;
+    };
+    let Some(account) = current_account(state).cloned() else {
+        return;
+    };
+    let current_folder_kind = state
+        .folders
+        .iter()
+        .find(|f| Some(f.id) == state.folder.as_ref().map(|f| f.id))
+        .map(|f| f.kind.clone())
+        .unwrap_or_default();
+
+    if action == "delete" && current_folder_kind == "trash" {
+        if let Err(error) = state.db.delete_message(id) {
+            set_status(ui, format!("Could not delete: {error}"));
+            return;
+        }
+        state.selected_id = None;
+        refresh(ui, state);
+        set_status(ui, "Message deleted permanently.");
+        return;
+    }
+
+    let target_kind = if action == "junk" { "junk" } else { "trash" };
+    let Some(target) = state
+        .folders
+        .iter()
+        .find(|f| f.kind == target_kind)
+        .cloned()
+    else {
+        set_status(ui, format!("No {} folder for {}.", target_kind, account.email));
+        return;
+    };
+    if let Err(error) = state.db.move_message(id, target.id) {
+        set_status(ui, format!("Could not move message: {error}"));
+        return;
+    }
+    state.selected_id = None;
+    refresh(ui, state);
+    set_status(ui, format!("Moved to {}.", target.name));
+}
+
+/// Persist an account submitted by the dialog. Returns a status message.
+#[allow(clippy::too_many_arguments)]
+fn save_account(
+    state: &mut AppState,
+    provider_index: i32,
+    email: &str,
+    name: &str,
+    password: &str,
+    client_id: &str,
+    imap_host: &str,
+    imap_port: &str,
+    imap_starttls: bool,
+    smtp_host: &str,
+    smtp_port: &str,
+    smtp_starttls: bool,
+) -> Result<String> {
+    let email = email.trim();
+    if !email.contains('@') {
+        return Err(anyhow!("Enter a valid email address."));
+    }
+    let provider = Provider::ALL
+        .get(provider_index.max(0) as usize)
+        .copied()
+        .unwrap_or(Provider::Imap);
+    let preset = provider.preset();
+
+    let (imap, smtp) = if provider == Provider::Imap {
+        let host = imap_host.trim();
+        let smtp_host = smtp_host.trim();
+        if host.is_empty() || smtp_host.is_empty() {
+            return Err(anyhow!("Enter the IMAP and SMTP server hosts."));
+        }
+        (
+            ServerConfig {
+                host: host.to_string(),
+                port: imap_port.trim().parse().unwrap_or(993),
+                security: if imap_starttls { Security::StartTls } else { Security::Tls },
+            },
+            ServerConfig {
+                host: smtp_host.to_string(),
+                port: smtp_port.trim().parse().unwrap_or(465),
+                security: if smtp_starttls { Security::StartTls } else { Security::Tls },
+            },
+        )
+    } else {
+        (preset.imap, preset.smtp)
+    };
+
+    let auth = if !password.trim().is_empty() {
+        AuthKind::Password
+    } else if preset.oauth.is_some() {
+        AuthKind::OAuth2
+    } else {
+        return Err(anyhow!("Enter the account password."));
+    };
+
+    let existing = state.accounts.iter().find(|a| a.email == email).cloned();
+    let account = Account {
+        id: existing.as_ref().map(|a| a.id).unwrap_or(0),
+        email: email.to_string(),
+        display_name: name.trim().to_string(),
+        provider,
+        auth,
+        imap,
+        smtp,
+        username: email.to_string(),
+        oauth_client_id: if client_id.trim().is_empty() {
+            None
+        } else {
+            Some(client_id.trim().to_string())
+        },
+    };
+    let id = state.db.save_account(&account)?;
+
+    if !password.trim().is_empty() {
+        let mut secret = security::load(email).unwrap_or_default();
+        secret.password = Some(password.to_string());
+        security::save(email, &secret).map_err(|e| anyhow!(e))?;
+    } else if !client_id.trim().is_empty() {
+        let mut secret = security::load(email).unwrap_or_default();
+        secret.client_id = Some(client_id.trim().to_string());
+        let _ = security::save(email, &secret);
+    }
+
+    state.account_index = state
+        .accounts
+        .iter()
+        .position(|a| a.email == email)
+        .unwrap_or(0);
+    state.folder = None;
+    state.selected_id = None;
+    Ok(format!("Saved {email}."))
+}
+
+fn mime_for_path(path: &std::path::Path) -> String {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase()
+        .as_str()
+    {
+        "txt" | "md" => "text/plain",
+        "html" | "htm" => "text/html",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "mp4" => "video/mp4",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+    .to_string()
+}
+
+// ---------------------------------------------------------------------------
+// Startup
+// ---------------------------------------------------------------------------
 
 pub fn run() -> Result<(), slint::PlatformError> {
     let settings = Settings::load();
@@ -510,31 +979,47 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let ui = MainWindow::new()?;
     ui.global::<Theme>().set_dark(settings.dark_theme);
 
-    ui.set_accounts(ModelRc::new(VecModel::from(vec![SharedString::from(
-        "demo@sparkpc.local",
-    )])));
-
-    let folder = if FOLDERS
-        .iter()
-        .any(|(name, _)| *name == settings.last_folder.as_str())
-    {
-        settings.last_folder.clone()
-    } else {
-        "Inbox".to_string()
+    let db = match Database::open_default() {
+        Ok(db) => db,
+        Err(error) => {
+            eprintln!("could not open the mail database: {error:#}");
+            return ui.run();
+        }
     };
+    // Daily-ish safety backup before touching the store.
+    let backup = crate::settings::data_dir().join("backups").join("mail-backup.db");
+    if !backup.exists() {
+        let _ = db.backup_to(&backup);
+    }
 
+    let accounts = db.accounts().unwrap_or_default();
     let mut state = AppState {
-        items: seed_mailbox(),
-        folder,
-        search: String::new(),
+        db,
         settings,
-        filtered: Vec::new(),
-        selected: None,
+        accounts,
+        account_index: 0,
+        folders: Vec::new(),
+        folder: None,
+        summaries: Vec::new(),
+        selected_id: None,
+        search: String::new(),
+        attachments: Vec::new(),
+        online: false,
     };
 
-    // Start with the first message of the folder shown in the reading pane.
-    state.filtered = visible_ids(&state);
-    state.selected = state.filtered.first().copied();
+    // Pick the Inbox of the first account, if one exists.
+    if current_account(&state).is_some() {
+        let account_id = current_account(&state).map(|a| a.id);
+        state.folders = account_id
+            .and_then(|id| state.db.folders(id).ok())
+            .unwrap_or_default();
+        state.folder = state
+            .folders
+            .iter()
+            .find(|f| f.kind == "inbox")
+            .or_else(|| state.folders.first())
+            .cloned();
+    }
 
     let state = Rc::new(RefCell::new(state));
     refresh(&ui, &mut state.borrow_mut());
@@ -546,61 +1031,29 @@ pub fn run() -> Result<(), slint::PlatformError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accounts::Provider;
 
-    fn test_state(folder: &str, search: &str) -> AppState {
-        AppState {
-            items: seed_mailbox(),
-            folder: folder.to_string(),
-            search: search.to_string(),
-            settings: Settings::default(),
-            filtered: Vec::new(),
-            selected: None,
+    #[test]
+    fn glyphs_cover_every_folder_kind() {
+        for kind in ["inbox", "drafts", "sent", "junk", "trash", "archive", "custom"] {
+            assert!(!glyph_for(kind).is_empty());
         }
     }
 
     #[test]
-    fn folder_filtering_only_returns_messages_in_that_folder() {
-        let state = test_state("Inbox", "");
-        let ids = visible_ids(&state);
-        assert!(!ids.is_empty());
-        for id in ids {
-            assert_eq!(item_by_id(&state, id).unwrap().folder, "Inbox");
-        }
+    fn account_labels_handle_empty_and_named_accounts() {
+        assert_eq!(account_labels(&[]), vec![SharedString::from("No account")]);
+        let account = Account::new("me@example.com", "Me", Provider::Imap);
+        assert_eq!(
+            account_labels(&[account]),
+            vec![SharedString::from("Me <me@example.com>")]
+        );
     }
 
     #[test]
-    fn search_is_case_insensitive_and_scoped_to_the_folder() {
-        let state = test_state("Inbox", "SNOWMAN");
-        let ids = visible_ids(&state);
-        assert_eq!(ids.len(), 1);
-        assert!(item_by_id(&state, ids[0])
-            .unwrap()
-            .subject
-            .to_lowercase()
-            .contains("snowman"));
-
-        // The same text matches nothing in Sent.
-        let state = test_state("Sent", "snowman");
-        assert!(visible_ids(&state).is_empty());
-    }
-
-    #[test]
-    fn every_seeded_message_belongs_to_a_known_folder() {
-        for item in seed_mailbox() {
-            assert!(
-                FOLDERS.iter().any(|(name, _)| *name == item.folder),
-                "unknown folder {}",
-                item.folder
-            );
-        }
-    }
-
-    #[test]
-    fn seeded_ids_are_unique() {
-        let items = seed_mailbox();
-        let mut ids: Vec<usize> = items.iter().map(|m| m.id).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), items.len());
+    fn mime_guessing_by_extension() {
+        assert_eq!(mime_for_path(std::path::Path::new("a/b/photo.PNG")), "image/png");
+        assert_eq!(mime_for_path(std::path::Path::new("notes.txt")), "text/plain");
+        assert_eq!(mime_for_path(std::path::Path::new("blob.xyz")), "application/octet-stream");
     }
 }

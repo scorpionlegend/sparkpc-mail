@@ -5,8 +5,10 @@ import { Theme } from "../themes/theme.slint";
 export component HeaderBar inherits Rectangle {
     in property <[string]> account-names;
     in property <string> search-text;
+    in property <int> account-index: 0;
     callback search-changed(string);
     callback theme-toggled();
+    callback account-changed(int);
 
     height: 54px;
     background: Theme.header-bg;
@@ -45,10 +47,12 @@ export component HeaderBar inherits Rectangle {
             background: Theme.header-divider;
         }
 
-        ComboBox {
+        account-combo := ComboBox {
             width: 230px;
             height: 30px;
             model: root.account-names;
+            current-index: root.account-index;
+            selected(value) => { root.account-changed(account-combo.current-index); }
         }
 
         Rectangle {

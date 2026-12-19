@@ -3,9 +3,10 @@
 A modern, expressive desktop email client inspired by IncrediMail 2, built with
 **Rust** and **Slint** for Windows, macOS and Linux.
 
-> **Status: Phase 1 (Foundation) complete.** The application shell is real and
-> interactive, but it is not yet an email client: there is no IMAP/SMTP,
-> account login or OAuth. See the phase status below.
+> **Status: Phase 2 (Email Engine) implemented.** Accounts, IMAP sync,
+> SMTP sending, OAuth 2.0 and the SQLite mail store are in place. The rich
+> composer/stationery (Phase 3), animations (Phase 4) and the Community Store
+> (Phase 5) are still ahead.
 
 ## Run it
 
@@ -16,36 +17,56 @@ cargo run
 Requires a Rust toolchain (stable or nightly) with the Slint build tools
 fetched automatically by Cargo.
 
-## Current capabilities (Phase 1)
+## Current capabilities
 
+### Interface
 - Resizable main window with an IncrediMail-inspired layout: header chrome,
   chunky toolbar, folder sidebar, message list and reading pane.
-- Folder navigation (Inbox, Drafts, Sent, Junk, Trash, Archive) with unread
-  badges.
-- Message list with unread/starred styling, selection and alternated rows.
-- Reading pane with message header and body.
-- Search across the current folder (case-insensitive).
-- Read/unread tracking, star toggles, move to Junk/Trash, permanent delete
-  from Trash.
-- Local drafts: the composer shell saves drafts into the Drafts folder.
-- Light "classic" theme and a dark theme, toggled live and persisted.
-- Settings stored as JSON in the platform data directory
-  (`%APPDATA%\SparkPC\Mail` on Windows).
-- High-DPI aware by virtue of Slint's windowing backend.
+- Account selector, folder navigation with unread badges, search, light
+  "classic" and dark themes (persisted).
+- Account manager dialog, composer panel, status bar.
 
-The mailbox shown at startup is **demo data held in memory**. It is not
-connected to any account.
+### Email engine (Phase 2)
+- Multiple accounts stored in SQLite, with passwords and OAuth tokens kept in
+  the OS credential store (Windows Credential Manager, macOS Keychain,
+  Secret Service on Linux) - never in the database.
+- IMAP synchronization over TLS: mailbox discovery, UIDVALIDITY handling,
+  incremental fetches of new messages, flag (read/starred) refresh, and
+  `BODY.PEEK[]` fetching so syncing never marks mail read.
+- MIME parsing with attachments stored alongside messages.
+- SMTP sending with TLS/STARTTLS, XOAUTH2 or password auth, attachments, and
+  an IMAP append of the sent copy.
+- OAuth 2.0 authorization-code flow with PKCE and loopback redirect for
+  Gmail and Outlook (client id supplied by the user; no secrets shipped).
+- Contacts storage in SQLite (address book UI still pending).
+- Local drafts, read/unread, stars, move to Junk/Trash, permanent delete.
+- Mailbox works without any SparkPC account.
+
+### Provider setup
+- **Gmail / Outlook via OAuth:** register a desktop OAuth client with the
+  provider, then paste its client id in the account dialog and click
+  "Sign in with browser".
+- **Gmail / Outlook via app password:** enter an app password instead; the
+  app will use password authentication over IMAP/SMTP.
+- **Other providers:** enter the IMAP/SMTP hosts and credentials manually.
 
 ## Not implemented yet (by phase)
 
 | Phase | Scope | Status |
 | --- | --- | --- |
-| 2 | Accounts, IMAP, SMTP, OAuth 2.0, SQLite store, contacts | Not started |
-| 3 | Rich-text composer, HTML rendering, stationery engine | Not started |
+| 3 | Rich-text composer, HTML rendering, stationery engine, signatures | Not started |
 | 4 | Animation engine, notifiers, emoticons, sounds, themes | Not started |
 | 5 | Community Store, `.impack` packages, marketplace API | Not started |
 | 6 | E-cards and advanced personalization | Not started |
 | 7 | Cross-platform testing, packaging, release | Not started |
+
+Known Phase 2 gaps, deliberately deferred:
+- Contacts have storage but no management window yet.
+- Read/star changes are local only; they are not pushed back to the IMAP server.
+- No IMAP IDLE push; sync is manual (Sync button).
+- HTML mail is stored but displayed as plain-text fallback until Phase 3.
+- Received attachments are stored but there is no save/open UI yet.
+- The composer is plain text (rich text is Phase 3).
 
 ## Project layout
 
@@ -55,14 +76,20 @@ sparkpc-mail/
 ├── build.rs              # compiles the Slint UI at build time
 ├── src/
 │   ├── main.rs
-│   ├── app/              # UI bridge + in-memory mailbox state
+│   ├── app/              # UI bridge, state, callbacks, worker threads
+│   ├── accounts/         # account model, provider presets, server config
+│   ├── contacts/         # address book model
+│   ├── database/         # SQLite store (accounts, folders, messages, ...)
+│   ├── mail/             # IMAP sync, MIME parsing, SMTP sending
+│   ├── oauth/            # OAuth 2.0 PKCE loopback flow, token refresh
+│   ├── security/         # OS credential-store secret handling
 │   └── settings/         # persisted settings and data directory
 ├── ui/
 │   ├── main.slint
 │   ├── types.slint
 │   ├── themes/theme.slint
-│   └── components/       # header, toolbar, sidebar, list, reader, composer
-└── assets/               # original media assets (empty in Phase 1)
+│   └── components/       # header, toolbar, sidebar, list, reader, dialogs
+└── assets/               # original media assets (empty until Phase 3–4)
 ```
 
 ## Tests
@@ -71,9 +98,11 @@ sparkpc-mail/
 cargo test
 ```
 
-Covers folder filtering, search scoping, seeded data integrity and id
-uniqueness. UI behaviour was verified by launching the app; automated UI
-tests are part of Phase 7.
+Covers the SQLite store (accounts, folders, messages, attachments, contacts,
+sync state, search, cascades), MIME parsing, message building, PKCE vectors,
+folder mapping and app helpers. Network flows (IMAP/SMTP/OAuth) need real
+credentials and are exercised manually; automated integration tests are part
+of Phase 7.
 
 ## License
 

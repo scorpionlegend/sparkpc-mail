@@ -1,0 +1,303 @@
+import { LineEdit, ComboBox, CheckBox, ScrollView } from "std-widgets.slint";
+import { Theme } from "../themes/theme.slint";
+
+// Account manager. The form is local to the dialog; saving hands the values
+// to the Rust backend, which owns validation, presets and secret storage.
+export component AccountsDialog inherits Rectangle {
+    in property <[string]> saved-accounts;
+    in property <string> status;
+    callback remove-account(int);
+    callback save-account(int, string, string, string, string, string, string, bool, string, string, bool);
+    callback oauth-signin(int, string, string);
+    callback close-requested();
+
+    // ---- Form state --------------------------------------------------
+    in-out property <int> provider-index: 0;
+
+    function apply_preset(index: int) {
+        if (index == 0) {
+            imap-host-field.text = "imap.gmail.com";
+            imap-port-field.text = "993";
+            imap-starttls-check.checked = false;
+            smtp-host-field.text = "smtp.gmail.com";
+            smtp-port-field.text = "465";
+            smtp-starttls-check.checked = false;
+        } else if (index == 1) {
+            imap-host-field.text = "outlook.office365.com";
+            imap-port-field.text = "993";
+            imap-starttls-check.checked = false;
+            smtp-host-field.text = "smtp.office365.com";
+            smtp-port-field.text = "587";
+            smtp-starttls-check.checked = true;
+        }
+    }
+
+    background: Theme.panel-bg;
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: Theme.border-color;
+
+    VerticalLayout {
+        spacing: 0;
+
+        // Title bar
+        Rectangle {
+            height: 42px;
+            background: Theme.header-bg;
+            border-radius: Theme.radius-lg;
+
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 8px;
+
+                Text {
+                    text: "Accounts & Sign-in";
+                    color: Theme.header-text;
+                    font-size: 13px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: 14px;
+                    background: close-ta.has-hover ? Theme.header-button : transparent;
+                    Text {
+                        text: "✕";
+                        color: Theme.header-text;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    close-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close-requested(); }
+                    }
+                }
+            }
+        }
+
+        // Saved accounts
+        Rectangle {
+            height: 40px;
+            background: Theme.panel-alt-bg;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                Text {
+                    text: "CONNECTED ACCOUNTS";
+                    font-size: 10px;
+                    font-weight: 700;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+
+        ScrollView {
+            height: 96px;
+            VerticalLayout {
+                padding-top: 6px;
+                padding-bottom: 6px;
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 2px;
+
+                if root.saved-accounts.length == 0 : Text {
+                    text: "No accounts yet. Add one below.";
+                    font-size: 12px;
+                    color: Theme.text-muted;
+                    height: 28px;
+                    vertical-alignment: center;
+                }
+
+                for label[i] in root.saved-accounts : Rectangle {
+                    height: 28px;
+                    border-radius: 4px;
+                    background: row-ta.has-hover ? Theme.toolbar-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        Text {
+                            text: "✉";
+                            font-size: 12px;
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
+                            width: 18px;
+                        }
+                        Text {
+                            text: label;
+                            font-size: 12px;
+                            color: Theme.text-color;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: "Remove";
+                            font-size: 11px;
+                            color: Theme.danger;
+                            vertical-alignment: center;
+                        }
+                    }
+                    row-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.remove-account(i); }
+                    }
+                }
+            }
+        }
+
+        // Form
+        VerticalLayout {
+            padding-top: 12px;
+            padding-bottom: 12px;
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Provider"; width: 76px; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
+                provider-combo := ComboBox {
+                    horizontal-stretch: 1;
+                    height: 28px;
+                    model: ["Gmail", "Outlook / Hotmail", "Other IMAP / SMTP"];
+                    current-index: root.provider-index;
+                    selected(value) => {
+                        root.provider-index = provider-combo.current-index;
+                        root.apply_preset(root.provider-index);
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Email"; width: 76px; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
+                email-field := LineEdit { horizontal-stretch: 1; height: 28px; placeholder-text: "you@example.com"; }
+                Text { text: "Name"; width: 40px; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
+                name-field := LineEdit { width: 150px; height: 28px; placeholder-text: "Display name"; }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Password"; width: 76px; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
+                password-field := LineEdit {
+                    horizontal-stretch: 1;
+                    height: 28px;
+                    input-type: password;
+                    placeholder-text: "App password (needed for password sign-in)";
+                }
+                Text { text: "Client ID"; width: 52px; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
+                client-field := LineEdit {
+                    width: 170px;
+                    height: 28px;
+                    placeholder-text: "OAuth client id";
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "IMAP"; width: 76px; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
+                imap-host-field := LineEdit { horizontal-stretch: 1; height: 28px; placeholder-text: "imap.example.com"; }
+                imap-port-field := LineEdit { width: 64px; height: 28px; input-type: number; text: "993"; }
+                imap-starttls-check := CheckBox {
+                    text: "STARTTLS";
+                    checked: false;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "SMTP"; width: 76px; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
+                smtp-host-field := LineEdit { horizontal-stretch: 1; height: 28px; placeholder-text: "smtp.example.com"; }
+                smtp-port-field := LineEdit { width: 64px; height: 28px; input-type: number; text: "465"; }
+                smtp-starttls-check := CheckBox {
+                    text: "STARTTLS";
+                    checked: false;
+                }
+            }
+
+            Rectangle {
+                height: 26px;
+                background: transparent;
+                Text {
+                    text: root.status;
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Rectangle {
+                    min-width: 150px;
+                    height: 30px;
+                    border-radius: Theme.radius;
+                    border-width: 1px;
+                    border-color: Theme.border-color;
+                    background: oauth-ta.has-hover ? Theme.toolbar-hover : Theme.panel-bg;
+                    Text {
+                        text: "Sign in with browser";
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Theme.text-color;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    oauth-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.oauth-signin(root.provider-index, email-field.text, client-field.text);
+                        }
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                Rectangle {
+                    width: 110px;
+                    height: 30px;
+                    border-radius: Theme.radius;
+                    border-width: 1px;
+                    border-color: Theme.accent-strong;
+                    background: save-ta.has-hover ? Theme.accent-strong : Theme.accent;
+                    Text {
+                        text: "Save account";
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: #ffffff;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    save-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.save-account(
+                                root.provider-index,
+                                email-field.text,
+                                name-field.text,
+                                password-field.text,
+                                client-field.text,
+                                imap-host-field.text,
+                                imap-port-field.text,
+                                imap-starttls-check.checked,
+                                smtp-host-field.text,
+                                smtp-port-field.text,
+                                smtp-starttls-check.checked
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Apply the preset when the dialog is first shown.
+    init => { root.apply_preset(root.provider-index); }
+}

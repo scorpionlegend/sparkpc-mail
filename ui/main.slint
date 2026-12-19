@@ -5,6 +5,7 @@ import { MessageList } from "components/message-list.slint";
 import { ReadingPane } from "components/reading-pane.slint";
 import { StatusBar } from "components/status-bar.slint";
 import { ComposePanel } from "components/compose-panel.slint";
+import { AccountsDialog } from "components/accounts-dialog.slint";
 import { MailFolder, MailMessage } from "types.slint";
 import { Theme } from "themes/theme.slint";
 
@@ -25,13 +26,19 @@ export component MainWindow inherits Window {
     in property <MailMessage> current-message;
     in property <bool> has-selection: false;
     in property <bool> online: false;
+    in property <[string]> attachment-names;
+    in property <string> compose-from: "";
+    in property <bool> compose-can-send: false;
 
     in-out property <int> selected-message: -1;
+    in-out property <int> account-index: 0;
     in-out property <string> selected-folder: "Inbox";
     in-out property <string> search-text: "";
     in-out property <string> status-text: "Ready";
     in-out property <string> list-subtitle: "";
     in-out property <bool> compose-open: false;
+    in-out property <bool> accounts-open: false;
+    in-out property <string> account-status: "";
 
     // ---- Callbacks handled by the Rust backend ----------------------
     callback folder-selected(string);
@@ -42,20 +49,34 @@ export component MainWindow inherits Window {
     callback toolbar-action(string);
     callback quick-link(string);
     callback save-draft(string, string, string);
+    callback send-mail(string, string, string);
+    callback attach-files();
+    callback sync-clicked();
+    callback account-changed(int);
+    callback account-remove(int);
+    callback account-save(int, string, string, string, string, string, string, bool, string, string, bool);
+    callback oauth-signin(int, string, string);
+    callback accounts-close();
+    callback sync-finished(string);
+    callback oauth-finished(string);
+    callback send-finished(string);
 
     VerticalLayout {
         spacing: 0;
 
         HeaderBar {
             account-names: root.accounts;
+            account-index: root.account-index;
             search-text: root.search-text;
             search-changed(text) => { root.search-changed(text); }
             theme-toggled => { root.theme-toggled(); }
+            account-changed(index) => { root.account-changed(index); }
         }
 
         Toolbar {
             compose-clicked => { root.compose-open = true; }
             action(name) => { root.toolbar-action(name); }
+            sync-clicked => { root.sync-clicked(); }
         }
 
         HorizontalLayout {
@@ -112,10 +133,49 @@ export component MainWindow inherits Window {
         x: (root.width - 640px) / 2;
         y: (root.height - 470px) / 2;
 
+        from-label: root.compose-from;
+        attachment-names: root.attachment-names;
+        can-send: root.compose-can-send;
+
         save-draft(to, subject, body) => {
             root.compose-open = false;
             root.save-draft(to, subject, body);
         }
+        send-mail(to, subject, body) => {
+            root.compose-open = false;
+            root.send-mail(to, subject, body);
+        }
+        attach-files => { root.attach-files(); }
         cancelled => { root.compose-open = false; }
+    }
+
+    // ---- Accounts overlay ------------------------------------------
+    if root.accounts-open : Rectangle {
+        width: root.width;
+        height: root.height;
+        background: #101014;
+        opacity: 0.35;
+        TouchArea {
+            clicked => { root.accounts-close(); }
+        }
+    }
+
+    if root.accounts-open : AccountsDialog {
+        width: 780px;
+        height: 600px;
+        x: (root.width - 780px) / 2;
+        y: (root.height - 600px) / 2;
+
+        saved-accounts: root.accounts;
+        status: root.account-status;
+
+        remove-account(index) => { root.account-remove(index); }
+        save-account(provider, email, name, password, client-id, imap-host, imap-port, imap-starttls, smtp-host, smtp-port, smtp-starttls) => {
+            root.account-save(provider, email, name, password, client-id, imap-host, imap-port, imap-starttls, smtp-host, smtp-port, smtp-starttls);
+        }
+        oauth-signin(provider, email, client-id) => {
+            root.oauth-signin(provider, email, client-id);
+        }
+        close-requested => { root.accounts-close(); }
     }
 }

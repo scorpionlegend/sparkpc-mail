@@ -50,6 +50,7 @@ component ToolButton inherits Rectangle {
 export component Toolbar inherits Rectangle {
     callback compose-clicked();
     callback action(string);
+    callback sync-clicked();
 
     height: 56px;
     background: Theme.toolbar-bg;
@@ -86,6 +87,11 @@ export component Toolbar inherits Rectangle {
             glyph: "⚠";
             label: "Junk";
             clicked => { root.action("junk"); }
+        }
+        ToolButton {
+            glyph: "⟳";
+            label: "Sync";
+            clicked => { root.sync-clicked(); }
         }
 
         Rectangle {
