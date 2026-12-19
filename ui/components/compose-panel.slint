@@ -221,7 +221,7 @@ export component ComposePanel inherits Rectangle {
                         background: transparent;
                     }
                     Text {
-                        text: "Select text, then format · live preview below";
+                        text: "Select text, then format · Ctrl+B / I / U · live preview below";
                         font-size: 10px;
                         color: Theme.text-muted;
                         vertical-alignment: center;
@@ -230,24 +230,40 @@ export component ComposePanel inherits Rectangle {
             }
 
             // Editor
-            Rectangle {
-                min-height: 96px;
+            FocusScope {
                 vertical-stretch: 1;
-                background: Theme.list-bg;
-                border-radius: 4px;
-                border-width: 1px;
-                border-color: Theme.border-color;
+                key-pressed(event) => {
+                    if ((event.modifiers.control || event.modifiers.meta)
+                        && (event.text == "b" || event.text == "i" || event.text == "u")) {
+                        root.format-requested(
+                            event.text == "b" ? "bold" : event.text == "i" ? "italic" : "underline",
+                            body-input.cursor-position-byte-offset,
+                            body-input.anchor-position-byte-offset
+                        );
+                        accept
+                    } else {
+                        reject
+                    }
+                }
 
-                ScrollView {
-                    VerticalLayout {
-                        padding: 6px;
-                        body-input := TextInput {
-                            text <=> root.compose-body;
-                            single-line: false;
-                            wrap: word-wrap;
-                            font-size: 13px;
-                            color: Theme.text-color;
-                            edited => { root.body-changed(body-input.text); }
+                Rectangle {
+                    height: 100%;
+                    background: Theme.list-bg;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: Theme.border-color;
+
+                    ScrollView {
+                        VerticalLayout {
+                            padding: 6px;
+                            body-input := TextInput {
+                                text <=> root.compose-body;
+                                single-line: false;
+                                wrap: word-wrap;
+                                font-size: 13px;
+                                color: Theme.text-color;
+                                edited => { root.body-changed(body-input.text); }
+                            }
                         }
                     }
                 }
