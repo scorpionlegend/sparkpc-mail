@@ -101,7 +101,9 @@ export component MainWindow inherits Window {
         height: root.height;
         background: #101014;
         opacity: 0.35;
-        TouchArea { }
+        TouchArea {
+            clicked => { root.compose-open = false; }
+        }
     }
 
     if root.compose-open : ComposePanel {

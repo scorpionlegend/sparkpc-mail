@@ -33,6 +33,7 @@ component ToolButton inherits Rectangle {
             text: root.label;
             font-size: 10px;
             horizontal-alignment: center;
+            overflow: elide;
             color: !root.enabled
                 ? Theme.text-muted
                 : root.primary ? #ffffff : Theme.text-color;

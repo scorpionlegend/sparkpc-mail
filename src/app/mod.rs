@@ -385,7 +385,6 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
             let ui = weak.unwrap();
             let mut st = state.borrow_mut();
             if let Some(id) = st.filtered.get(index.max(0) as usize).copied() {
-                st.selected = Some(id);
                 if let Some(item) = st.items.iter_mut().find(|m| m.id == id) {
                     item.starred = !item.starred;
                 }
@@ -435,15 +434,18 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
 
                 if action == "delete" && in_trash {
                     st.items.retain(|m| m.id != id);
+                    st.selected = None;
+                    refresh(&ui, &mut st);
                     ui.set_status_text("Message deleted permanently.".into());
-                } else if let Some(item) = st.items.iter_mut().find(|m| m.id == id) {
-                    item.folder = target.to_string();
-                    item.unread = false;
+                } else {
+                    if let Some(item) = st.items.iter_mut().find(|m| m.id == id) {
+                        item.folder = target.to_string();
+                        item.unread = false;
+                    }
+                    st.selected = None;
+                    refresh(&ui, &mut st);
                     ui.set_status_text(format!("Moved to {}.", target).into());
                 }
-
-                st.selected = None;
-                refresh(&ui, &mut st);
                 return;
             }
 

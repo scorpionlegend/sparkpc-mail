@@ -47,12 +47,19 @@ export component MessageList inherits Rectangle {
         }
 
         // Message rows
-        ListView {
+        if root.messages.length > 0 : ListView {
             for msg[i] in root.messages : Rectangle {
                 height: 64px;
                 background: i == root.selected-index
                     ? Theme.selection-bg
                     : (Math.mod(i, 2) == 0 ? Theme.list-bg : Theme.list-row-alt);
+
+                // Row click target first, so the star (declared later) wins
+                // hit-testing on top of it.
+                row-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.message-selected(i); }
+                }
 
                 Rectangle {
                     // Selected-row accent stripe
@@ -80,7 +87,7 @@ export component MessageList inherits Rectangle {
                             text: msg.subject;
                             font-size: 13px;
                             font-weight: msg.unread ? 700 : 400;
-                            color: msg.unread ? Theme.text-color : Theme.text-color;
+                            color: Theme.text-color;
                             overflow: elide;
                         }
                         Text {
@@ -114,7 +121,7 @@ export component MessageList inherits Rectangle {
                                 horizontal-alignment: right;
                                 vertical-alignment: center;
                             }
-                            star-ta := TouchArea {
+                            TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { root.star-toggled(i); }
                             }
@@ -122,31 +129,40 @@ export component MessageList inherits Rectangle {
 
                         if msg.unread : Rectangle {
                             height: 8px;
-                            width: 8px;
-                            border-radius: 4px;
-                            background: Theme.unread-dot;
-                            x: parent.width - 8px;
+                            background: transparent;
+
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: Theme.unread-dot;
+                                x: parent.width - 8px;
+                            }
                         }
                     }
-                }
-
-                row-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.message-selected(i); }
                 }
             }
         }
 
         // Empty state
         if root.messages.length == 0 : Rectangle {
-            height: 100px;
+            vertical-stretch: 1;
             background: transparent;
-            Text {
-                text: "No messages here yet";
-                color: Theme.text-muted;
-                font-size: 12px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                Text {
+                    text: "✉";
+                    font-size: 30px;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "No messages here yet";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                }
             }
         }
     }
