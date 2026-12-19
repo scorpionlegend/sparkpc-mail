@@ -38,7 +38,8 @@ fetched automatically by Cargo.
   an IMAP append of the sent copy.
 - OAuth 2.0 authorization-code flow with PKCE and loopback redirect for
   Gmail and Outlook (client id supplied by the user; no secrets shipped).
-- Contacts storage in SQLite (address book UI still pending).
+- Contacts address book with a management window (add/remove), stored in
+  SQLite.
 - Local drafts, read/unread, stars, move to Junk/Trash, permanent delete.
 - Mailbox works without any SparkPC account.
 
@@ -61,7 +62,6 @@ fetched automatically by Cargo.
 | 7 | Cross-platform testing, packaging, release | Not started |
 
 Known Phase 2 gaps, deliberately deferred:
-- Contacts have storage but no management window yet.
 - Read/star changes are local only; they are not pushed back to the IMAP server.
 - No IMAP IDLE push; sync is manual (Sync button).
 - HTML mail is stored but displayed as plain-text fallback until Phase 3.

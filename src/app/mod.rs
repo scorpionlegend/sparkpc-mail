@@ -7,6 +7,7 @@
 //! non-Send state ever crosses a thread boundary.
 
 use crate::accounts::{Account, AuthKind, Provider, Security, ServerConfig};
+use crate::contacts;
 use crate::database::{Database, MessageSummary, StoredFolder, StoredMessage};
 use crate::mail::{self, Credential};
 use crate::oauth;
@@ -86,6 +87,22 @@ fn account_labels(accounts: &[Account]) -> Vec<SharedString> {
 
 fn set_status(ui: &MainWindow, text: impl Into<SharedString>) {
     ui.set_status_text(text.into());
+}
+
+fn contact_entries(contacts: &[crate::database::Contact]) -> Vec<ContactEntry> {
+    contacts
+        .iter()
+        .map(|contact| ContactEntry {
+            id: contact.id as i32,
+            name: contact.name.as_str().into(),
+            address: contact.address.as_str().into(),
+        })
+        .collect()
+}
+
+fn reload_contacts(ui: &MainWindow, state: &AppState) {
+    let list = contacts::list(&state.db).unwrap_or_default();
+    ui.set_contacts(ModelRc::new(VecModel::from(contact_entries(&list))));
 }
 
 // ---------------------------------------------------------------------------
@@ -415,7 +432,9 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
                     set_status(&ui, "Reply and Forward arrive with the rich composer (Phase 3).");
                 }
                 "contacts" => {
-                    set_status(&ui, "The contacts window is coming later in Phase 2.");
+                    reload_contacts(&ui, &st);
+                    ui.set_contacts_status("".into());
+                    ui.set_contacts_open(true);
                 }
                 "store" => {
                     set_status(&ui, "The Community Store arrives in Phase 5.");
@@ -428,14 +447,67 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
     // Sidebar quick links
     {
         let weak = weak.clone();
+        let state = state.clone();
         ui.on_quick_link(move |name| {
             let ui = weak.unwrap();
             match name.as_str() {
                 "settings" => ui.set_accounts_open(true),
-                "contacts" => set_status(&ui, "The contacts window is coming later in Phase 2."),
+                "contacts" => {
+                    let st = state.borrow();
+                    reload_contacts(&ui, &st);
+                    ui.set_contacts_status("".into());
+                    ui.set_contacts_open(true);
+                }
                 "store" => set_status(&ui, "The Community Store arrives in Phase 5."),
                 _ => {}
             }
+        });
+    }
+
+    // Contacts window
+    {
+        let weak = weak.clone();
+        let state = state.clone();
+        ui.on_contact_add(move |name, address| {
+            let ui = weak.unwrap();
+            let result = {
+                let st = state.borrow();
+                contacts::add(&st.db, name.as_str(), address.as_str())
+            };
+            match result {
+                Ok(_) => {
+                    let st = state.borrow();
+                    reload_contacts(&ui, &st);
+                    ui.set_contacts_status("Contact added.".into());
+                }
+                Err(error) => ui.set_contacts_status(format!("{error}").into()),
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        let state = state.clone();
+        ui.on_contact_remove(move |id| {
+            let ui = weak.unwrap();
+            let result = {
+                let st = state.borrow();
+                contacts::remove(&st.db, id as i64)
+            };
+            match result {
+                Ok(()) => {
+                    let st = state.borrow();
+                    reload_contacts(&ui, &st);
+                    ui.set_contacts_status("Contact removed.".into());
+                }
+                Err(error) => ui.set_contacts_status(format!("{error}").into()),
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        ui.on_contacts_close(move || {
+            let ui = weak.unwrap();
+            ui.set_contacts_open(false);
         });
     }
 
@@ -1048,6 +1120,21 @@ mod tests {
             account_labels(&[account]),
             vec![SharedString::from("Me <me@example.com>")]
         );
+    }
+
+    #[test]
+    fn contact_entries_map_ids_and_fields() {
+        let list = vec![crate::database::Contact {
+            id: 7,
+            name: "Alice".into(),
+            address: "alice@example.com".into(),
+            notes: String::new(),
+        }];
+        let entries = contact_entries(&list);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, 7);
+        assert_eq!(entries[0].name.as_str(), "Alice");
+        assert_eq!(entries[0].address.as_str(), "alice@example.com");
     }
 
     #[test]

@@ -6,7 +6,8 @@ import { ReadingPane } from "components/reading-pane.slint";
 import { StatusBar } from "components/status-bar.slint";
 import { ComposePanel } from "components/compose-panel.slint";
 import { AccountsDialog } from "components/accounts-dialog.slint";
-import { MailFolder, MailMessage } from "types.slint";
+import { ContactsDialog } from "components/contacts-dialog.slint";
+import { ContactEntry, MailFolder, MailMessage } from "types.slint";
 import { Theme } from "themes/theme.slint";
 
 // Re-export the theme global so the Rust side can flip it at runtime.
@@ -29,6 +30,7 @@ export component MainWindow inherits Window {
     in property <[string]> attachment-names;
     in property <string> compose-from: "";
     in property <bool> compose-can-send: false;
+    in property <[ContactEntry]> contacts;
 
     in-out property <int> selected-message: -1;
     in-out property <int> account-index: 0;
@@ -38,7 +40,9 @@ export component MainWindow inherits Window {
     in-out property <string> list-subtitle: "";
     in-out property <bool> compose-open: false;
     in-out property <bool> accounts-open: false;
+    in-out property <bool> contacts-open: false;
     in-out property <string> account-status: "";
+    in-out property <string> contacts-status: "";
 
     // ---- Callbacks handled by the Rust backend ----------------------
     callback folder-selected(string);
@@ -60,6 +64,9 @@ export component MainWindow inherits Window {
     callback sync-finished(string);
     callback oauth-finished(string);
     callback send-finished(string);
+    callback contact-add(string, string);
+    callback contact-remove(int);
+    callback contacts-close();
 
     VerticalLayout {
         spacing: 0;
@@ -177,5 +184,30 @@ export component MainWindow inherits Window {
             root.oauth-signin(provider, email, client-id);
         }
         close-requested => { root.accounts-close(); }
+    }
+
+    // ---- Contacts overlay ------------------------------------------
+    if root.contacts-open : Rectangle {
+        width: root.width;
+        height: root.height;
+        background: #101014;
+        opacity: 0.35;
+        TouchArea {
+            clicked => { root.contacts-close(); }
+        }
+    }
+
+    if root.contacts-open : ContactsDialog {
+        width: 560px;
+        height: 480px;
+        x: (root.width - 560px) / 2;
+        y: (root.height - 480px) / 2;
+
+        contacts: root.contacts;
+        status: root.contacts-status;
+
+        add-contact(name, address) => { root.contact-add(name, address); }
+        remove-contact(id) => { root.contact-remove(id); }
+        close-requested => { root.contacts-close(); }
     }
 }
