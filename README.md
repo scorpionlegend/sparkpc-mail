@@ -103,9 +103,12 @@ cargo test
 
 Covers the SQLite store (accounts, folders, messages, attachments, contacts,
 sync state, search, cascades), MIME parsing, message building, PKCE vectors,
-folder mapping and app helpers. Network flows (IMAP/SMTP/OAuth) need real
-credentials and are exercised manually; automated integration tests are part
-of Phase 7.
+folder mapping, attachment safety and app helpers. IMAP synchronization is
+also tested end-to-end against a scripted local IMAP server on loopback
+(`src/mail/sync_tests.rs`), including UIDVALIDITY resets and incremental
+fetches. Live provider flows (real Gmail/Outlook servers, OAuth consent) still
+need credentials and are exercised manually; broader platform testing is
+Phase 7.
 
 ## License
 

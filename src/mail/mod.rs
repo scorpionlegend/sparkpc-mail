@@ -225,9 +225,9 @@ pub fn sync_account(db_path: &Path, account: &Account, credential: Credential) -
     Ok(report)
 }
 
-fn sync_folder(
+fn sync_folder<T: std::io::Read + std::io::Write>(
     db: &Database,
-    session: &mut MailSession,
+    session: &mut imap::Session<T>,
     folder_id: i64,
     remote_name: &str,
 ) -> Result<usize> {
@@ -330,6 +330,9 @@ pub fn append_to_sent(
     result.context("could not append the sent message")?;
     Ok(())
 }
+
+#[cfg(test)]
+mod sync_tests;
 
 #[cfg(test)]
 mod tests {
