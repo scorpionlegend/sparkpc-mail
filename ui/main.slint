@@ -83,6 +83,8 @@ export component MainWindow inherits Window {
     callback compose-new();
     callback compose-format(string);
     callback compose-key(string, string, bool, bool);
+    callback compose-pointer-pressed(length, length, bool);
+    callback compose-pointer-dragged(length, length);
 
     VerticalLayout {
         spacing: 0;
@@ -180,6 +182,8 @@ export component MainWindow inherits Window {
         attach-files => { root.attach-files(); }
         format(kind) => { root.compose-format(kind); }
         editor-key(kind, text, ctrl, shift) => { root.compose-key(kind, text, ctrl, shift); }
+        editor-pointer-pressed(x, y, shift) => { root.compose-pointer-pressed(x, y, shift); }
+        editor-pointer-dragged(x, y) => { root.compose-pointer-dragged(x, y); }
         cancelled => { root.compose-open = false; }
     }
 

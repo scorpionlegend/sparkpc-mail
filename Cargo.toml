@@ -42,6 +42,9 @@ open = "5"
 # Native file dialogs for attachments
 rfd = "0.15"
 
+# System clipboard for the composer
+arboard = "3"
+
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
 

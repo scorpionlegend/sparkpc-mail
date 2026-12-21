@@ -386,6 +386,95 @@ impl Composer {
             .map(|layout| layout.selection_rects(self.selection))
             .unwrap_or_default()
     }
+
+    /// Map a point in the laid-out document (points) to a document position.
+    /// Uses the nearest glyph on the line under the point.
+    pub fn position_at_point(&self, x: f32, y: f32) -> Position {
+        let Some(layout) = &self.layout else {
+            return Position::START;
+        };
+        for block in layout.blocks() {
+            for line in &block.lines {
+                if y < line.rect.y || y > line.rect.y + line.rect.height {
+                    continue;
+                }
+                let mut best_offset = 0usize;
+                let mut best_distance = f32::MAX;
+                for run in &line.runs {
+                    for glyph in &run.glyphs {
+                        let distance = (glyph.x - x).abs();
+                        if distance < best_distance {
+                            best_distance = distance;
+                            best_offset = glyph.cluster;
+                        }
+                    }
+                }
+                return Position::new(block.block_index, best_offset);
+            }
+        }
+        Position::end_of(&self.document)
+    }
+
+    pub fn set_caret(&mut self, position: Position) {
+        self.selection = Selection::caret(position);
+    }
+
+    pub fn extend_to(&mut self, position: Position) {
+        self.selection = Selection::new(self.selection.anchor(), position);
+    }
+
+    /// Flat byte offset of a document position in the plain text.
+    pub fn flat_offset(&self, position: Position) -> usize {
+        let mut offset = 0usize;
+        for index in 0..self.document.block_count() {
+            let len = self
+                .document
+                .paragraph(index)
+                .map(|paragraph| paragraph.text_len_bytes())
+                .unwrap_or(0);
+            if index == position.block() {
+                return offset + position.offset().min(len);
+            }
+            offset += len + 1;
+        }
+        offset
+    }
+
+    /// Plain text covered by the current selection.
+    pub fn selected_text(&self) -> String {
+        if self.selection.is_collapsed() {
+            return String::new();
+        }
+        let text = self.document.plain_text();
+        let mut start = self.flat_offset(self.selection.start()).min(text.len());
+        let mut end = self.flat_offset(self.selection.end()).min(text.len());
+        while start > 0 && !text.is_char_boundary(start) {
+            start -= 1;
+        }
+        while end < text.len() && !text.is_char_boundary(end) {
+            end += 1;
+        }
+        if start >= end {
+            return String::new();
+        }
+        text[start..end].to_string()
+    }
+
+    /// Paste plain text (from the system clipboard) over the selection.
+    pub fn paste_text(&mut self, text: &str) -> openwrite::Result<()> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        let content = openwrite::ClipboardContent::from_plain_text(text)?;
+        let result = self.history.apply_keyboard(
+            &mut self.document,
+            self.selection,
+            KeyboardCommand::Paste(content),
+        )?;
+        self.selection = result.selection();
+        self.layout = None;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -483,6 +572,37 @@ mod tests {
     }
 
     #[test]
+    fn point_maps_to_document_positions() {        let mut composer = Composer::new();
+        type_text(&mut composer, "hello world");
+        let items = composer.layout_items(400.0);
+        let first = items.first().unwrap();
+        let start = composer.position_at_point(first.x + 1.0, first.y + first.height / 2.0);
+        assert_eq!(start, Position::new(0, 0));
+
+        let last = items.last().unwrap();
+        let end = composer.position_at_point(last.x + last.width + 40.0, last.y + last.height / 2.0);
+        assert_eq!(end.block(), 0);
+        assert!(end.offset() >= "hello world".len() - 1);
+    }
+
+    #[test]
+    fn clicking_then_dragging_extends_the_selection() {
+        let mut composer = Composer::new();
+        type_text(&mut composer, "hello world");
+        let items = composer.layout_items(400.0);
+        let first = items.first().unwrap();
+        let last = items.last().unwrap();
+
+        let caret = composer.position_at_point(first.x + 1.0, first.y + first.height / 2.0);
+        composer.set_caret(caret);
+        assert!(composer.selection().is_collapsed());
+
+        let far = composer.position_at_point(last.x + last.width, last.y + last.height / 2.0);
+        composer.extend_to(far);
+        assert!(!composer.selection().is_collapsed());
+    }
+
+    #[test]
     fn set_text_replaces_without_losing_the_document() {
         let mut composer = Composer::new();
         composer.set_text("one\ntwo\n\nthree").unwrap();
@@ -490,6 +610,32 @@ mod tests {
         assert_eq!(composer.position_at(4), Position::new(1, 0));
         composer.set_text("one").unwrap();
         assert_eq!(composer.text(), "one");
+    }
+
+    #[test]
+    fn flat_offsets_roundtrip() {
+        let mut composer = Composer::new();
+        composer.set_text("one\ntwo").unwrap();
+        assert_eq!(composer.flat_offset(Position::new(1, 0)), 4);
+        assert_eq!(composer.flat_offset(Position::new(1, 3)), 7);
+        assert_eq!(composer.position_at(4), Position::new(1, 0));
+    }
+
+    #[test]
+    fn selected_text_matches_the_selection() {
+        let mut composer = Composer::new();
+        type_text(&mut composer, "hello");
+        composer.handle_key("left", "", false, true).unwrap();
+        composer.handle_key("left", "", false, true).unwrap();
+        assert_eq!(composer.selected_text(), "lo");
+    }
+
+    #[test]
+    fn paste_inserts_plain_text() {
+        let mut composer = Composer::new();
+        type_text(&mut composer, "ab");
+        composer.paste_text("XY").unwrap();
+        assert_eq!(composer.text(), "abXY");
     }
 
     #[test]

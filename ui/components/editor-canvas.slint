@@ -13,6 +13,8 @@ export component EditorCanvas inherits Rectangle {
     in property <int> caret-height: 0;
 
     callback editor-key(command: string, chars: string, ctrl: bool, shift: bool);
+    callback pointer-pressed(x: length, y: length, shift: bool);
+    callback pointer-dragged(x: length, y: length);
 
     background: transparent;
 
@@ -26,6 +28,15 @@ export component EditorCanvas inherits Rectangle {
                 accept
             } else if (event.modifiers.control && event.text == "y") {
                 root.editor-key("redo", "", true, false);
+                accept
+            } else if (event.modifiers.control && event.text == "c") {
+                root.editor-key("copy", "", true, false);
+                accept
+            } else if (event.modifiers.control && event.text == "x") {
+                root.editor-key("cut", "", true, false);
+                accept
+            } else if (event.modifiers.control && event.text == "v") {
+                root.editor-key("paste", "", true, false);
                 accept
             } else if (event.text == "\u{F702}") {
                 root.editor-key("left", "", event.modifiers.control, event.modifiers.shift);
@@ -109,10 +120,20 @@ export component EditorCanvas inherits Rectangle {
                         background: Theme.accent;
                     }
 
-                    // Click anywhere to focus the editor
-                    TouchArea {
+                    // Click anywhere to focus the editor and place the caret
+                    touch := TouchArea {
                         mouse-cursor: text;
-                        clicked => { editor-focus.focus(); }
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down) {
+                                editor-focus.focus();
+                                root.pointer-pressed(touch.pressed-x, touch.pressed-y, event.modifiers.shift);
+                            }
+                        }
+                        moved => {
+                            if (touch.pressed) {
+                                root.pointer-dragged(touch.mouse-x, touch.mouse-y);
+                            }
+                        }
                     }
                 }
             }

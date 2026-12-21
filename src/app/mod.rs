@@ -868,10 +868,73 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
         ui.on_compose_key(move |kind, text, ctrl, shift| {
             let ui = weak.unwrap();
             let mut st = state.borrow_mut();
+
+            // System clipboard operations (Slint 1.19 has no clipboard API).
+            match kind.as_str() {
+                "copy" => {
+                    let selected = st.composer.selected_text();
+                    if !selected.is_empty() {
+                        let _ = arboard::Clipboard::new()
+                            .and_then(|mut clipboard| clipboard.set_text(selected));
+                    }
+                    return;
+                }
+                "cut" => {
+                    let selected = st.composer.selected_text();
+                    if !selected.is_empty() {
+                        let _ = arboard::Clipboard::new()
+                            .and_then(|mut clipboard| clipboard.set_text(selected));
+                        let _ = st.composer.handle_key("backspace", "", false, false);
+                        publish_editor(&ui, &mut st);
+                    }
+                    return;
+                }
+                "paste" => {
+                    if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                        if let Ok(pasted) = clipboard.get_text() {
+                            if let Err(error) = st.composer.paste_text(&pasted) {
+                                set_status(&ui, format!("Paste failed: {error}"));
+                            }
+                            publish_editor(&ui, &mut st);
+                        }
+                    }
+                    return;
+                }
+                _ => {}
+            }
+
             if let Err(error) = st.composer.handle_key(kind.as_str(), text.as_str(), ctrl, shift) {
                 set_status(&ui, format!("Editor: {error}"));
                 return;
             }
+            publish_editor(&ui, &mut st);
+        });
+    }
+
+    // Composer: mouse caret placement and drag selection
+    {
+        let weak = weak.clone();
+        let state = state.clone();
+        ui.on_compose_pointer_pressed(move |x, y, shift| {
+            let ui = weak.unwrap();
+            let mut st = state.borrow_mut();
+            let position = st.composer.position_at_point(x, y);
+            if shift {
+                st.composer.extend_to(position);
+            } else {
+                st.composer.set_caret(position);
+            }
+            publish_editor(&ui, &mut st);
+        });
+    }
+    {
+        let weak = weak.clone();
+        let state = state.clone();
+        ui.on_compose_pointer_dragged(move |x, y| {
+            let ui = weak.unwrap();
+            let mut st = state.borrow_mut();
+            let position = st.composer.position_at_point(x, y);
+            st.composer.extend_to(position);
             publish_editor(&ui, &mut st);
         });
     }

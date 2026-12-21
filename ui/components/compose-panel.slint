@@ -90,6 +90,8 @@ export component ComposePanel inherits Rectangle {
     callback cancelled();
     callback format(string);
     callback editor-key(string, string, bool, bool);
+    callback editor-pointer-pressed(length, length, bool);
+    callback editor-pointer-dragged(length, length);
 
     background: Theme.panel-bg;
     border-radius: Theme.radius-lg;
@@ -246,6 +248,12 @@ export component ComposePanel inherits Rectangle {
                     caret-height: root.caret-height;
                     editor-key(command, chars, ctrl, shift) => {
                         root.editor-key(command, chars, ctrl, shift);
+                    }
+                    pointer-pressed(x, y, shift) => {
+                        root.editor-pointer-pressed(x, y, shift);
+                    }
+                    pointer-dragged(x, y) => {
+                        root.editor-pointer-dragged(x, y);
                     }
                 }
             }
