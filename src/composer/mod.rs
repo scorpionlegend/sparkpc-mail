@@ -160,19 +160,7 @@ impl Composer {
 
     /// Map a flat byte offset in the plain text to an OpenWrite position.
     pub fn position_at(&self, flat: usize) -> Position {
-        let mut remaining = flat;
-        for index in 0..self.document.block_count() {
-            let len = self
-                .document
-                .paragraph(index)
-                .map(|paragraph| paragraph.text_len_bytes())
-                .unwrap_or(0);
-            if remaining <= len {
-                return Position::new(index, remaining);
-            }
-            remaining = remaining.saturating_sub(len + 1);
-        }
-        Position::end_of(&self.document)
+        self.document.position_at_offset(flat)
     }
 
     /// Apply a keyboard command. `kind` is one of `text`, `backspace`,
@@ -387,32 +375,10 @@ impl Composer {
             .unwrap_or_default()
     }
 
-    /// Map a point in the laid-out document (points) to a document position.
-    /// Uses the nearest glyph on the line under the point.
-    pub fn position_at_point(&self, x: f32, y: f32) -> Position {
-        let Some(layout) = &self.layout else {
-            return Position::START;
-        };
-        for block in layout.blocks() {
-            for line in &block.lines {
-                if y < line.rect.y || y > line.rect.y + line.rect.height {
-                    continue;
-                }
-                let mut best_offset = 0usize;
-                let mut best_distance = f32::MAX;
-                for run in &line.runs {
-                    for glyph in &run.glyphs {
-                        let distance = (glyph.x - x).abs();
-                        if distance < best_distance {
-                            best_distance = distance;
-                            best_offset = glyph.cluster;
-                        }
-                    }
-                }
-                return Position::new(block.block_index, best_offset);
-            }
-        }
-        Position::end_of(&self.document)
+    /// Map a point in the laid-out document (points) to a document position
+    /// using OpenWrite's bidi-aware hit testing.
+    pub fn position_at_point(&self, x: f32, y: f32) -> Option<Position> {
+        self.layout.as_ref()?.position_at(x, y)
     }
 
     pub fn set_caret(&mut self, position: Position) {
@@ -425,19 +391,7 @@ impl Composer {
 
     /// Flat byte offset of a document position in the plain text.
     pub fn flat_offset(&self, position: Position) -> usize {
-        let mut offset = 0usize;
-        for index in 0..self.document.block_count() {
-            let len = self
-                .document
-                .paragraph(index)
-                .map(|paragraph| paragraph.text_len_bytes())
-                .unwrap_or(0);
-            if index == position.block() {
-                return offset + position.offset().min(len);
-            }
-            offset += len + 1;
-        }
-        offset
+        self.document.offset_of(position)
     }
 
     /// Plain text covered by the current selection.
@@ -576,11 +530,11 @@ mod tests {
         type_text(&mut composer, "hello world");
         let items = composer.layout_items(400.0);
         let first = items.first().unwrap();
-        let start = composer.position_at_point(first.x + 1.0, first.y + first.height / 2.0);
+        let start = composer.position_at_point(first.x + 1.0, first.y + first.height / 2.0).unwrap();
         assert_eq!(start, Position::new(0, 0));
 
         let last = items.last().unwrap();
-        let end = composer.position_at_point(last.x + last.width + 40.0, last.y + last.height / 2.0);
+        let end = composer.position_at_point(last.x + last.width + 40.0, last.y + last.height / 2.0).unwrap();
         assert_eq!(end.block(), 0);
         assert!(end.offset() >= "hello world".len() - 1);
     }
@@ -593,11 +547,11 @@ mod tests {
         let first = items.first().unwrap();
         let last = items.last().unwrap();
 
-        let caret = composer.position_at_point(first.x + 1.0, first.y + first.height / 2.0);
+        let caret = composer.position_at_point(first.x + 1.0, first.y + first.height / 2.0).unwrap();
         composer.set_caret(caret);
         assert!(composer.selection().is_collapsed());
 
-        let far = composer.position_at_point(last.x + last.width, last.y + last.height / 2.0);
+        let far = composer.position_at_point(last.x + last.width, last.y + last.height / 2.0).unwrap();
         composer.extend_to(far);
         assert!(!composer.selection().is_collapsed());
     }

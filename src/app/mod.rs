@@ -918,13 +918,14 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
         ui.on_compose_pointer_pressed(move |x, y, shift| {
             let ui = weak.unwrap();
             let mut st = state.borrow_mut();
-            let position = st.composer.position_at_point(x, y);
-            if shift {
-                st.composer.extend_to(position);
-            } else {
-                st.composer.set_caret(position);
+            if let Some(position) = st.composer.position_at_point(x, y) {
+                if shift {
+                    st.composer.extend_to(position);
+                } else {
+                    st.composer.set_caret(position);
+                }
+                publish_editor(&ui, &mut st);
             }
-            publish_editor(&ui, &mut st);
         });
     }
     {
@@ -933,9 +934,10 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
         ui.on_compose_pointer_dragged(move |x, y| {
             let ui = weak.unwrap();
             let mut st = state.borrow_mut();
-            let position = st.composer.position_at_point(x, y);
-            st.composer.extend_to(position);
-            publish_editor(&ui, &mut st);
+            if let Some(position) = st.composer.position_at_point(x, y) {
+                st.composer.extend_to(position);
+                publish_editor(&ui, &mut st);
+            }
         });
     }
 

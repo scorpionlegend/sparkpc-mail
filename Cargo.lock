@@ -3738,9 +3738,9 @@ dependencies = [
 
 [[package]]
 name = "openwrite"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b90132fa7f13a06cfc35bcd9eb176fdeb7a7197be06aa50b792e7db020c7ceb"
+checksum = "7c1a407a21cbeb3e65a4e1a6061af3fd0ac1d0bd3ad44d2faa31b32069fbc58a"
 dependencies = [
  "ammonia",
  "csscolorparser",
