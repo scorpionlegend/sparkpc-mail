@@ -4591,7 +4591,7 @@ dependencies = [
 [[package]]
 name = "rustui"
 version = "0.1.0"
-source = "git+https://github.com/scorpionlegend/rustui.git?rev=7b9f3367b1847d85531b25876e592d84c1189e2b#7b9f3367b1847d85531b25876e592d84c1189e2b"
+source = "git+https://github.com/scorpionlegend/rustui.git?rev=523bb9a0f5bde1af85071b6958513d910b6b28d9#523bb9a0f5bde1af85071b6958513d910b6b28d9"
 dependencies = [
  "rustui-core",
  "rustui-platform",
@@ -4602,7 +4602,7 @@ dependencies = [
 [[package]]
 name = "rustui-backend-winit"
 version = "0.1.0"
-source = "git+https://github.com/scorpionlegend/rustui.git?rev=7b9f3367b1847d85531b25876e592d84c1189e2b#7b9f3367b1847d85531b25876e592d84c1189e2b"
+source = "git+https://github.com/scorpionlegend/rustui.git?rev=523bb9a0f5bde1af85071b6958513d910b6b28d9#523bb9a0f5bde1af85071b6958513d910b6b28d9"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -4610,6 +4610,8 @@ dependencies = [
  "rustui-core",
  "rustui-platform",
  "rustui-render",
+ "windows",
+ "windows-core",
  "windows-sys 0.61.2",
  "winit",
 ]
@@ -4617,12 +4619,12 @@ dependencies = [
 [[package]]
 name = "rustui-core"
 version = "0.1.0"
-source = "git+https://github.com/scorpionlegend/rustui.git?rev=7b9f3367b1847d85531b25876e592d84c1189e2b#7b9f3367b1847d85531b25876e592d84c1189e2b"
+source = "git+https://github.com/scorpionlegend/rustui.git?rev=523bb9a0f5bde1af85071b6958513d910b6b28d9#523bb9a0f5bde1af85071b6958513d910b6b28d9"
 
 [[package]]
 name = "rustui-platform"
 version = "0.1.0"
-source = "git+https://github.com/scorpionlegend/rustui.git?rev=7b9f3367b1847d85531b25876e592d84c1189e2b#7b9f3367b1847d85531b25876e592d84c1189e2b"
+source = "git+https://github.com/scorpionlegend/rustui.git?rev=523bb9a0f5bde1af85071b6958513d910b6b28d9#523bb9a0f5bde1af85071b6958513d910b6b28d9"
 dependencies = [
  "rustui-core",
  "rustui-render",
@@ -4631,7 +4633,7 @@ dependencies = [
 [[package]]
 name = "rustui-render"
 version = "0.1.0"
-source = "git+https://github.com/scorpionlegend/rustui.git?rev=7b9f3367b1847d85531b25876e592d84c1189e2b#7b9f3367b1847d85531b25876e592d84c1189e2b"
+source = "git+https://github.com/scorpionlegend/rustui.git?rev=523bb9a0f5bde1af85071b6958513d910b6b28d9#523bb9a0f5bde1af85071b6958513d910b6b28d9"
 dependencies = [
  "rustui-core",
 ]
@@ -4639,7 +4641,7 @@ dependencies = [
 [[package]]
 name = "rustui-widgets"
 version = "0.1.0"
-source = "git+https://github.com/scorpionlegend/rustui.git?rev=7b9f3367b1847d85531b25876e592d84c1189e2b#7b9f3367b1847d85531b25876e592d84c1189e2b"
+source = "git+https://github.com/scorpionlegend/rustui.git?rev=523bb9a0f5bde1af85071b6958513d910b6b28d9#523bb9a0f5bde1af85071b6958513d910b6b28d9"
 dependencies = [
  "rustui-core",
  "rustui-render",

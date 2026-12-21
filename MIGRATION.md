@@ -14,15 +14,17 @@ the RustUI port reaches parity. The first RustUI shell lives in
 
 ## Dependency
 
-RustUI is currently consumed from its git repository:
+RustUI is currently consumed from its git repository, pinned to a tested
+revision:
 
 ```toml
-rustui = { git = "https://github.com/scorpionlegend/rustui.git" }
-rustui-backend-winit = { git = "https://github.com/scorpionlegend/rustui.git" }
+rustui = { git = "https://github.com/scorpionlegend/rustui.git", rev = "523bb9a0f5bde1af85071b6958513d910b6b28d9" }
+rustui-backend-winit = { git = "https://github.com/scorpionlegend/rustui.git", rev = "523bb9a0f5bde1af85071b6958513d910b6b28d9" }
 ```
 
-When RustUI is published on crates.io, switch to versioned requirements
-(`rustui = "0.1"`, ...) and remove the git source.
+Advance the pin deliberately when a RustUI milestone is tagged, then re-run
+the port's build and tests. When RustUI is published on crates.io, switch to
+versioned requirements (`rustui = "0.1"`, ...) and remove the git source.
 
 ## What stays and what moves
 
@@ -86,6 +88,18 @@ bundles document, selection and history and exposes composition.
 - [ ] Composer: IME preedit/commit/cancel
 - [ ] Attachments save/open
 - [ ] Slint removed; `cargo test` green
+
+## Acceptance gates
+
+- [ ] Composer IME adapter covered by synthetic `Event::Ime` tests
+      (preedit → commit, preedit → cancel, commit without preedit)
+- [ ] Candidate window follows the caret (`caret_rect` in window logical pixels)
+- [ ] Hit testing stays correct across window resizes and scale-factor changes
+      *(covered by RustUI's own tree tests as of the pinned rev; still to be
+      verified in the ported app)*
+- [ ] Clipboard copy/cut/paste round-trips reliably in the real window
+      *(RustUI's winit harness now does strict per-round clipboard checks)*
+- [ ] Real CJK IME validation (release gate; needs a machine with a CJK IME)
 
 ## Risks and notes
 
