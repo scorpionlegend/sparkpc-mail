@@ -1,14 +1,109 @@
-//! First RustUI shell for SparkPC Mail.
+//! RustUI main-window port of SparkPC Mail.
 //!
-//! This is the landing zone for the Slint -> RustUI migration: it boots the
-//! RustUI winit platform with a minimal mail-client layout so the port can
-//! grow widget by widget while the Slint app keeps working. See MIGRATION.md.
+//! This is the migration landing zone: the Slint application stays live
+//! until this port reaches parity, then the Slint layer is removed. The
+//! layout mirrors the Slint main window (header, toolbar, sidebar, message
+//! list, reading pane, status bar) and will be wired to the existing
+//! `src/app` state in the next steps. See MIGRATION.md.
 //!
 //! Run with: cargo run --bin rustui_shell
 
 use rustui::platform::{Platform, PlatformApp, PlatformCtx, PlatformError, WindowOptions};
 use rustui::prelude::*;
 use rustui_backend_winit::WinitPlatform;
+
+const NAVY: Color = Color::rgb(43, 58, 103);
+const PARCHMENT: Color = Color::rgb(232, 225, 209);
+const SIDEBAR: Color = Color::rgb(226, 218, 199);
+const LIST_BG: Color = Color::rgb(251, 248, 240);
+const PANEL: Color = Color::rgb(246, 241, 229);
+const INK: Color = Color::rgb(45, 40, 32);
+const MUTED: Color = Color::rgb(111, 103, 88);
+
+fn label(text: &str, size: f32, color: Color) -> WidgetNode {
+    WidgetNode::new(Label::new(text).with_style(TextStyle::new(size).with_color(color)))
+}
+
+fn folder_row(name: &str, count: &str) -> WidgetNode {
+    WidgetNode::new(Column::new(2.0))
+        .child(label(name, 13.0, INK))
+        .child(label(count, 10.0, MUTED))
+}
+
+fn message_row(sender: &str, subject: &str, time: &str) -> WidgetNode {
+    WidgetNode::new(Panel::new().background(LIST_BG).padding(Edges::all(8.0))).child(
+        WidgetNode::new(Column::new(2.0))
+            .child(label(sender, 12.0, INK))
+            .child(label(subject, 13.0, INK))
+            .child(label(time, 10.0, MUTED)),
+    )
+}
+
+fn build_main_window() -> WidgetNode {
+    let header = WidgetNode::new(Panel::new().background(NAVY).padding(Edges::all(10.0))).child(
+        WidgetNode::new(Row::new(12.0))
+            .child(label("SparkPC Mail", 18.0, Color::rgb(246, 241, 228)))
+            .child(WidgetNode::new(TextInput::new().placeholder("Search mail...")))
+            .child(WidgetNode::new(Button::new("Compose"))),
+    );
+
+    let sidebar = WidgetNode::new(Panel::new().background(SIDEBAR).padding(Edges::all(10.0)))
+        .child(
+            WidgetNode::new(Column::new(8.0))
+                .child(label("FOLDERS", 10.0, MUTED))
+                .child(folder_row("Inbox", "5 messages · 2 unread"))
+                .child(folder_row("Drafts", "1 message"))
+                .child(folder_row("Sent", ""))
+                .child(folder_row("Junk", ""))
+                .child(folder_row("Trash", ""))
+                .child(label("EXPLORE", 10.0, MUTED))
+                .child(folder_row("Contacts", ""))
+                .child(folder_row("Community Store", ""))
+                .child(folder_row("Settings", "")),
+        );
+
+    let message_list = WidgetNode::new(Panel::new().background(LIST_BG).padding(Edges::all(8.0)))
+        .child(
+            WidgetNode::new(Column::new(4.0))
+                .child(label("INBOX", 12.0, MUTED))
+                .child(message_row("SparkPC Mail Team", "Welcome to SparkPC Mail", "9:42 AM"))
+                .child(message_row("Maggie Holloway", "Dancing snowman stationery", "8:15 AM"))
+                .child(message_row("Devon Park", "Weekend photo walk?", "Yesterday")),
+        );
+
+    let reading_pane = WidgetNode::new(Panel::new().background(PANEL).padding(Edges::all(12.0)))
+        .child(
+            WidgetNode::new(Column::new(6.0))
+                .child(label("Welcome to SparkPC Mail", 16.0, INK))
+                .child(label("SparkPC Mail Team · hello@sparkpc.example", 11.0, MUTED))
+                .child(label(
+                    "This is the RustUI port of the main window. The layout, theme and \
+                     widget tree are being migrated from Slint; the mail engine and \
+                     composer follow.",
+                    13.0,
+                    INK,
+                )),
+        );
+
+    let body = WidgetNode::new(Row::new(0.0))
+        .child(sidebar)
+        .child(
+            WidgetNode::new(Column::new(0.0))
+                .child(message_list)
+                .child(reading_pane),
+        );
+
+    let status = WidgetNode::new(Panel::new().background(NAVY).padding(Edges::all(5.0))).child(
+        label("No account connected · RustUI migration scaffold", 11.0, Color::rgb(233, 226, 208)),
+    );
+
+    WidgetNode::new(Panel::new().background(PARCHMENT).padding(Edges::all(0.0))).child(
+        WidgetNode::new(Column::new(0.0))
+            .child(header)
+            .child(body)
+            .child(status),
+    )
+}
 
 struct SparkShell {
     window: Option<WindowId>,
@@ -20,48 +115,9 @@ struct SparkShell {
 
 impl SparkShell {
     fn new() -> Self {
-        let root = WidgetNode::new(
-            Panel::new()
-                .background(Color::rgb(232, 225, 209))
-                .padding(Edges::all(0.0)),
-        )
-        .child(
-            WidgetNode::new(Column::new(0.0))
-                // Header chrome
-                .child(WidgetNode::new(
-                    Panel::new()
-                        .background(Color::rgb(43, 58, 103))
-                        .padding(Edges::all(12.0)),
-                ))
-                // Body
-                .child(
-                    WidgetNode::new(
-                        Panel::new()
-                            .background(Color::rgb(246, 241, 229))
-                            .padding(Edges::all(16.0)),
-                    )
-                    .child(
-                        WidgetNode::new(Column::new(10.0))
-                            .child(WidgetNode::new(
-                                Label::new("SparkPC Mail - RustUI port")
-                                    .with_style(TextStyle::new(20.0).with_weight(700)),
-                            ))
-                            .child(WidgetNode::new(
-                                Label::new(
-                                    "The Slint app keeps running until this port reaches parity.",
-                                )
-                                .with_style(TextStyle::new(13.0)),
-                            ))
-                            .child(WidgetNode::new(
-                                TextInput::new().placeholder("Composer (IME-ready text input)"),
-                            )),
-                    ),
-                ),
-        );
-
         Self {
             window: None,
-            ui: Ui::new(root),
+            ui: Ui::new(build_main_window()),
             text: SimpleTextSystem::default(),
             viewport: Size::new(1100.0, 720.0),
             needs_layout: true,
@@ -76,7 +132,7 @@ impl PlatformApp for SparkShell {
         }
         let window = ctx
             .create_window(WindowOptions {
-                title: "SparkPC Mail (RustUI)".to_owned(),
+                title: "SparkPC Mail (RustUI port)".to_owned(),
                 size: self.viewport,
                 ..WindowOptions::default()
             })
