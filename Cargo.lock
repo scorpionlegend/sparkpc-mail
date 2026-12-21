@@ -4589,6 +4589,63 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustui"
+version = "0.1.0"
+source = "git+https://github.com/scorpionlegend/rustui.git#7b9f3367b1847d85531b25876e592d84c1189e2b"
+dependencies = [
+ "rustui-core",
+ "rustui-platform",
+ "rustui-render",
+ "rustui-widgets",
+]
+
+[[package]]
+name = "rustui-backend-winit"
+version = "0.1.0"
+source = "git+https://github.com/scorpionlegend/rustui.git#7b9f3367b1847d85531b25876e592d84c1189e2b"
+dependencies = [
+ "accesskit",
+ "accesskit_winit",
+ "arboard",
+ "rustui-core",
+ "rustui-platform",
+ "rustui-render",
+ "windows-sys 0.61.2",
+ "winit",
+]
+
+[[package]]
+name = "rustui-core"
+version = "0.1.0"
+source = "git+https://github.com/scorpionlegend/rustui.git#7b9f3367b1847d85531b25876e592d84c1189e2b"
+
+[[package]]
+name = "rustui-platform"
+version = "0.1.0"
+source = "git+https://github.com/scorpionlegend/rustui.git#7b9f3367b1847d85531b25876e592d84c1189e2b"
+dependencies = [
+ "rustui-core",
+ "rustui-render",
+]
+
+[[package]]
+name = "rustui-render"
+version = "0.1.0"
+source = "git+https://github.com/scorpionlegend/rustui.git#7b9f3367b1847d85531b25876e592d84c1189e2b"
+dependencies = [
+ "rustui-core",
+]
+
+[[package]]
+name = "rustui-widgets"
+version = "0.1.0"
+source = "git+https://github.com/scorpionlegend/rustui.git#7b9f3367b1847d85531b25876e592d84c1189e2b"
+dependencies = [
+ "rustui-core",
+ "rustui-render",
+]
+
+[[package]]
 name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5141,6 +5198,8 @@ dependencies = [
  "rand 0.8.8",
  "rfd",
  "rusqlite",
+ "rustui",
+ "rustui-backend-winit",
  "serde",
  "serde_json",
  "sha2",
