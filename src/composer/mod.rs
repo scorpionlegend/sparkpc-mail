@@ -1,14 +1,13 @@
 //! Rich composer backed by the OpenWrite engine.
 //!
-//! The Slint text input remains the editing surface (Slint has no inline
-//! rich-text editor), but the document model, formatting ranges and HTML
-//! export are OpenWrite's. Every text edit is diffed into OpenWrite
-//! insert/delete operations so formatting survives typing, and B/I/U act on
-//! the real selection via `apply_character_format`.
+//! Slint has no inline rich-text input, so the composer is an OpenWrite
+//! canvas: the document is laid out by OpenWrite, rendered as positioned
+//! text runs in Slint, and driven by OpenWrite's keyboard command layer
+//! (typing, deletion, navigation, selection, undo/redo).
 
 use openwrite::{
-    CharacterFormat, CharacterFormatChange, Color, Document, DocumentLayout, LayoutOptions,
-    Position, Selection, TextShaper,
+    CharacterFormat, CharacterFormatChange, Color, Document, DocumentLayout, History,
+    KeyboardCommand, LayoutOptions, Movement, Position, Rect, Selection, TextShaper,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +30,8 @@ impl Format {
 
 pub struct Composer {
     document: Document,
+    selection: Selection,
+    history: History,
     /// Format applied to newly typed text (toggled with a collapsed caret).
     typing: CharacterFormat,
     shaper: TextShaper,
@@ -64,6 +65,8 @@ impl Composer {
     pub fn new() -> Self {
         Self {
             document: Document::new(),
+            selection: Selection::caret(Position::START),
+            history: History::new(),
             typing: CharacterFormat::default(),
             shaper: TextShaper::with_system_fonts(),
             layout: None,
@@ -79,8 +82,12 @@ impl Composer {
         openwrite::to_html_fragment(&self.document).unwrap_or_default()
     }
 
-    /// Replace the editor text, turning the change into a minimal
-    /// insert/delete so existing formatting is preserved.
+    pub fn selection(&self) -> Selection {
+        self.selection
+    }
+
+    /// Replace the document text (used for imports and tests), keeping the
+    /// change minimal so formatting survives.
     pub fn set_text(&mut self, text: &str) -> openwrite::Result<()> {
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         let old = self.document.plain_text();
@@ -128,6 +135,7 @@ impl Composer {
             let at = self.position_at(prefix);
             self.insert_multiline(at, &normalized[prefix..new_end])?;
         }
+        self.selection = self.selection.clamp_to(&self.document);
         self.layout = None;
         Ok(())
     }
@@ -165,6 +173,78 @@ impl Composer {
             remaining = remaining.saturating_sub(len + 1);
         }
         Position::end_of(&self.document)
+    }
+
+    /// Apply a keyboard command. `kind` is one of `text`, `backspace`,
+    /// `delete`, `enter`, `left`, `right`, `up`, `down`, `home`, `end`,
+    /// `select-all`, `undo`, `redo`.
+    pub fn handle_key(
+        &mut self,
+        kind: &str,
+        text: &str,
+        ctrl: bool,
+        shift: bool,
+    ) -> openwrite::Result<()> {
+        match kind {
+            "undo" => return self.undo(),
+            "redo" => return self.redo(),
+            _ => {}
+        }
+
+        let movement = match (kind, ctrl) {
+            ("left", false) => Some(Movement::CharLeft),
+            ("right", false) => Some(Movement::CharRight),
+            ("left", true) => Some(Movement::WordLeft),
+            ("right", true) => Some(Movement::WordRight),
+            ("up", _) => Some(Movement::ParagraphUp),
+            ("down", _) => Some(Movement::ParagraphDown),
+            ("home", _) => Some(Movement::ParagraphStart),
+            ("end", _) => Some(Movement::ParagraphEnd),
+            _ => None,
+        };
+
+        let command = if let Some(movement) = movement {
+            if shift {
+                KeyboardCommand::Extend(movement)
+            } else {
+                KeyboardCommand::Move(movement)
+            }
+        } else {
+            match kind {
+                "text" if !text.is_empty() => KeyboardCommand::InsertText {
+                    text: text.to_string(),
+                    format: self.typing.clone(),
+                },
+                "backspace" => KeyboardCommand::Backspace,
+                "delete" => KeyboardCommand::Delete,
+                "enter" => KeyboardCommand::InsertParagraphBreak,
+                "select-all" => KeyboardCommand::SelectAll,
+                _ => return Ok(()),
+            }
+        };
+
+        let result = self
+            .history
+            .apply_keyboard(&mut self.document, self.selection, command)?;
+        self.selection = result.selection();
+        self.layout = None;
+        Ok(())
+    }
+
+    fn undo(&mut self) -> openwrite::Result<()> {
+        if let Some(selection) = self.history.undo(&mut self.document)? {
+            self.selection = selection;
+        }
+        self.layout = None;
+        Ok(())
+    }
+
+    fn redo(&mut self) -> openwrite::Result<()> {
+        if let Some(selection) = self.history.redo(&mut self.document)? {
+            self.selection = selection;
+        }
+        self.layout = None;
+        Ok(())
     }
 
     fn all_formatted(
@@ -205,20 +285,14 @@ impl Composer {
         any
     }
 
-    /// Toggle bold/italic/underline over a byte range (or set the typing
-    /// format when the range is collapsed).
-    pub fn apply_format(
-        &mut self,
-        kind: &str,
-        start: usize,
-        end: usize,
-    ) -> openwrite::Result<()> {
+    /// Toggle bold/italic/underline over the current selection (or set the
+    /// typing format when the selection is collapsed).
+    pub fn apply_format(&mut self, kind: &str) -> openwrite::Result<()> {
         let Some(format) = Format::from_str(kind) else {
             return Ok(());
         };
-        let (start, end) = (start.min(end), start.max(end));
 
-        if start == end {
+        if self.selection.is_collapsed() {
             match format {
                 Format::Bold => self.typing.bold = !self.typing.bold,
                 Format::Italic => self.typing.italic = !self.typing.italic,
@@ -227,25 +301,21 @@ impl Composer {
             return Ok(());
         }
 
-        let selection = Selection::new(self.position_at(start), self.position_at(end));
         let change = match format {
-            Format::Bold => CharacterFormatChange::Bold(!self.all_formatted(selection, |f| f.bold)),
+            Format::Bold => CharacterFormatChange::Bold(!self.all_formatted(self.selection, |f| f.bold)),
             Format::Italic => {
-                CharacterFormatChange::Italic(!self.all_formatted(selection, |f| f.italic))
+                CharacterFormatChange::Italic(!self.all_formatted(self.selection, |f| f.italic))
             }
             Format::Underline => {
-                CharacterFormatChange::Underline(!self.all_formatted(selection, |f| f.underline))
+                CharacterFormatChange::Underline(!self.all_formatted(self.selection, |f| f.underline))
             }
         };
-        let result = self.document.apply_character_format(selection, change);
+        let result = self.document.apply_character_format(self.selection, change);
         self.layout = None;
         result
     }
 
     /// Lay the document out at `width_pt` and return positioned text runs.
-    ///
-    /// This is the Slint rendering half of the WYSIWYG surface: each run
-    /// carries the source text, its absolute rectangle and its formatting.
     pub fn layout_items(&mut self, width_pt: f32) -> Vec<LayoutItem> {
         let width = width_pt.max(1.0);
         if self.layout.is_none() || (self.layout_width_pt - width).abs() > 0.5 {
@@ -304,120 +374,93 @@ impl Composer {
         items
     }
 
-    /// Markdown for the live Slint `StyledText` preview.
-    pub fn preview_markdown(&self) -> String {
-        let mut out = String::new();
-        for index in 0..self.document.block_count() {
-            let Ok(paragraph) = self.document.paragraph(index) else {
-                continue;
-            };
-            for inline in paragraph.content() {
-                let Some(run) = inline.as_text() else {
-                    continue;
-                };
-                let format = run.format();
-                if format.bold {
-                    out.push_str("**");
-                }
-                if format.italic {
-                    out.push('*');
-                }
-                if format.underline {
-                    out.push_str("__");
-                }
-                out.push_str(&escape_markdown(run.text()));
-                if format.underline {
-                    out.push_str("__");
-                }
-                if format.italic {
-                    out.push('*');
-                }
-                if format.bold {
-                    out.push_str("**");
-                }
-            }
-            if index + 1 < self.document.block_count() {
-                out.push('\n');
-            }
-        }
-        out
+    /// Caret rectangle from the latest layout, if any.
+    pub fn caret_rect(&self) -> Option<Rect> {
+        self.layout.as_ref()?.caret_rect(self.selection.focus())
     }
-}
 
-fn escape_markdown(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if matches!(ch, '*' | '_' | '\\' | '`') {
-            out.push('\\');
-        }
-        out.push(ch);
+    /// Selection highlight rectangles from the latest layout.
+    pub fn selection_rects(&self) -> Vec<Rect> {
+        self.layout
+            .as_ref()
+            .map(|layout| layout.selection_rects(self.selection))
+            .unwrap_or_default()
     }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn type_text(composer: &mut Composer, text: &str) {
+        for ch in text.chars() {
+            composer
+                .handle_key("text", &ch.to_string(), false, false)
+                .unwrap();
+        }
+    }
+
     #[test]
-    fn typing_then_formatting_exports_html() {
+    fn typing_builds_the_document() {
         let mut composer = Composer::new();
-        composer.set_text("Hello world").unwrap();
+        type_text(&mut composer, "Hello world");
+        assert_eq!(composer.text(), "Hello world");
+    }
+
+    #[test]
+    fn backspace_and_delete_edit_the_text() {
+        let mut composer = Composer::new();
+        type_text(&mut composer, "abc");
+        composer.handle_key("backspace", "", false, false).unwrap();
+        assert_eq!(composer.text(), "ab");
+        composer.handle_key("home", "", false, false).unwrap();
+        composer.handle_key("delete", "", false, false).unwrap();
+        assert_eq!(composer.text(), "b");
+    }
+
+    #[test]
+    fn enter_creates_a_paragraph() {
+        let mut composer = Composer::new();
+        type_text(&mut composer, "one");
+        composer.handle_key("enter", "", false, false).unwrap();
+        type_text(&mut composer, "two");
+        assert_eq!(composer.text(), "one\ntwo");
+    }
+
+    #[test]
+    fn shift_movement_extends_then_typing_replaces() {
+        let mut composer = Composer::new();
+        type_text(&mut composer, "abc");
+        composer.handle_key("left", "", false, true).unwrap();
+        composer.handle_key("left", "", false, true).unwrap();
+        assert!(!composer.selection().is_collapsed());
+        type_text(&mut composer, "X");
+        assert_eq!(composer.text(), "aX");
+    }
+
+    #[test]
+    fn formatting_applies_to_the_selection() {
+        let mut composer = Composer::new();
+        type_text(&mut composer, "hello");
+        composer.handle_key("select-all", "", false, false).unwrap();
         let plain = composer.html();
-
-        composer.apply_format("bold", 0, 5).unwrap();
-        let bold = composer.html();
-
-        assert!(bold.contains("Hello"));
-        assert_ne!(plain, bold, "formatting must change the HTML export");
+        composer.apply_format("bold").unwrap();
+        assert!(composer.text() == "hello");
+        assert_ne!(plain, composer.html());
     }
 
     #[test]
-    fn formatting_toggles_back_off() {
+    fn undo_restores_text() {
         let mut composer = Composer::new();
-        composer.set_text("Hello").unwrap();
-        let plain = composer.html();
-        composer.apply_format("italic", 0, 5).unwrap();
-        composer.apply_format("italic", 0, 5).unwrap();
-        assert_eq!(composer.html(), plain);
+        type_text(&mut composer, "hello");
+        composer.handle_key("undo", "", true, false).unwrap();
+        assert!(composer.text().len() < 5);
     }
 
     #[test]
-    fn editing_after_formatting_keeps_the_formatting() {
+    fn layout_produces_positioned_runs_and_a_caret() {
         let mut composer = Composer::new();
-        composer.set_text("abc").unwrap();
-        composer.apply_format("bold", 0, 3).unwrap();
-        composer.set_text("abc def").unwrap();
-        assert!(composer.preview_markdown().contains("**abc**"));
-    }
-
-    #[test]
-    fn deleting_text_keeps_the_document_valid() {
-        let mut composer = Composer::new();
-        composer.set_text("hello world").unwrap();
-        composer.set_text("hello").unwrap();
-        assert_eq!(composer.text(), "hello");
-    }
-
-    #[test]
-    fn multiline_text_roundtrips() {
-        let mut composer = Composer::new();
-        composer.set_text("one\ntwo\n\nthree").unwrap();
-        assert_eq!(composer.text(), "one\ntwo\n\nthree");
-        assert_eq!(composer.position_at(4), Position::new(1, 0));
-    }
-
-    #[test]
-    fn preview_escapes_markdown_characters() {
-        let mut composer = Composer::new();
-        composer.set_text("2 * 3 = 6").unwrap();
-        assert!(composer.preview_markdown().contains("2 \\* 3 = 6"));
-    }
-
-    #[test]
-    fn layout_produces_positioned_runs() {
-        let mut composer = Composer::new();
-        composer.set_text("Hello layout world").unwrap();
+        type_text(&mut composer, "Hello layout world");
         let items = composer.layout_items(400.0);
         assert!(!items.is_empty(), "layout should produce text runs");
         let joined: String = items.iter().map(|item| item.text.clone()).collect();
@@ -426,6 +469,27 @@ mod tests {
             assert!(item.x >= 0.0 && item.y >= 0.0);
             assert!(item.width > 0.0 && item.height > 0.0);
         }
+        assert!(composer.caret_rect().is_some());
+    }
+
+    #[test]
+    fn selection_geometry_after_extending() {
+        let mut composer = Composer::new();
+        type_text(&mut composer, "hello");
+        composer.handle_key("left", "", false, true).unwrap();
+        composer.handle_key("left", "", false, true).unwrap();
+        composer.layout_items(400.0);
+        assert!(!composer.selection_rects().is_empty());
+    }
+
+    #[test]
+    fn set_text_replaces_without_losing_the_document() {
+        let mut composer = Composer::new();
+        composer.set_text("one\ntwo\n\nthree").unwrap();
+        assert_eq!(composer.text(), "one\ntwo\n\nthree");
+        assert_eq!(composer.position_at(4), Position::new(1, 0));
+        composer.set_text("one").unwrap();
+        assert_eq!(composer.text(), "one");
     }
 
     #[test]

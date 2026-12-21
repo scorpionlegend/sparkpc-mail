@@ -1,50 +1,118 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../themes/theme.slint";
-import { LayoutItem } from "../types.slint";
+import { EditorRect, LayoutItem } from "../types.slint";
 
-// Renders OpenWrite's laid-out text runs at their absolute positions.
-// This is the rendering half of the WYSIWYG editor: input handling will
-// move onto this canvas in a follow-up.
+// WYSIWYG editing surface: OpenWrite's laid-out runs, selection and caret,
+// rendered by Slint. Keyboard events are forwarded to the engine.
 export component EditorCanvas inherits Rectangle {
     in property <[LayoutItem]> items;
     in property <int> content-height: 0;
+    in property <[EditorRect]> selection-rects;
+    in property <int> caret-x: 0;
+    in property <int> caret-y: 0;
+    in property <int> caret-height: 0;
+
+    callback editor-key(command: string, chars: string, ctrl: bool, shift: bool);
 
     background: transparent;
 
-    ScrollView {
-        VerticalLayout {
-            Rectangle {
-                height: max(root.content-height, 48) * 1px;
-                background: transparent;
+    editor-focus := FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.control && event.text == "a") {
+                root.editor-key("select-all", "", true, false);
+                accept
+            } else if (event.modifiers.control && event.text == "z") {
+                root.editor-key("undo", "", true, false);
+                accept
+            } else if (event.modifiers.control && event.text == "y") {
+                root.editor-key("redo", "", true, false);
+                accept
+            } else if (event.text == "\u{F702}") {
+                root.editor-key("left", "", event.modifiers.control, event.modifiers.shift);
+                accept
+            } else if (event.text == "\u{F703}") {
+                root.editor-key("right", "", event.modifiers.control, event.modifiers.shift);
+                accept
+            } else if (event.text == "\u{F700}") {
+                root.editor-key("up", "", false, event.modifiers.shift);
+                accept
+            } else if (event.text == "\u{F701}") {
+                root.editor-key("down", "", false, event.modifiers.shift);
+                accept
+            } else if (event.text == "\u{8}") {
+                root.editor-key("backspace", "", false, false);
+                accept
+            } else if (event.text == "\u{7f}") {
+                root.editor-key("delete", "", false, false);
+                accept
+            } else if (event.text == "\n") {
+                root.editor-key("enter", "", false, false);
+                accept
+            } else if (event.text != "") {
+                root.editor-key("text", event.text, false, false);
+                accept
+            } else {
+                reject
+            }
+        }
 
-                for item in root.items : Rectangle {
-                    x: item.x * 1px;
-                    y: item.y * 1px;
-                    width: item.width * 1px;
-                    height: item.height * 1px;
+        ScrollView {
+            VerticalLayout {
+                Rectangle {
+                    height: max(root.content-height, 48) * 1px;
                     background: transparent;
 
-                    Text {
-                        x: 0;
-                        y: 0;
-                        width: parent.width;
-                        height: parent.height;
-                        text: item.text;
-                        font-size: item.font-size * 1px;
-                        font-weight: item.bold ? 700 : 400;
-                        font-italic: item.italic;
-                        color: item.color;
-                        vertical-alignment: top;
-                        overflow: clip;
+                    // Selection highlight
+                    for rect in root.selection-rects : Rectangle {
+                        x: rect.x * 1px;
+                        y: rect.y * 1px;
+                        width: rect.width * 1px;
+                        height: rect.height * 1px;
+                        background: Theme.brand-soft;
+                        opacity: 0.28;
                     }
 
-                    // Slint's Text has no underline property; draw one.
-                    if item.underline : Rectangle {
-                        x: 0;
-                        y: parent.height - 2px;
-                        width: parent.width;
-                        height: 1px;
-                        background: item.color;
+                    // Laid-out text runs
+                    for item in root.items : Rectangle {
+                        x: item.x * 1px;
+                        y: item.y * 1px;
+                        width: item.width * 1px;
+                        height: item.height * 1px;
+                        background: transparent;
+
+                        Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: item.text;
+                            font-size: item.font-size * 1px;
+                            font-weight: item.bold ? 700 : 400;
+                            font-italic: item.italic;
+                            color: item.color;
+                            vertical-alignment: top;
+                            overflow: clip;
+                        }
+
+                        if item.underline : Rectangle {
+                            y: parent.height - 2px;
+                            width: parent.width;
+                            height: 1px;
+                            background: item.color;
+                        }
+                    }
+
+                    // Caret
+                    if editor-focus.has-focus : Rectangle {
+                        x: root.caret-x * 1px;
+                        y: root.caret-y * 1px;
+                        width: 1.5px;
+                        height: max(root.caret-height, 14) * 1px;
+                        background: Theme.accent;
+                    }
+
+                    // Click anywhere to focus the editor
+                    TouchArea {
+                        mouse-cursor: text;
+                        clicked => { editor-focus.focus(); }
                     }
                 }
             }

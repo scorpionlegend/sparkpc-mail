@@ -7,7 +7,7 @@ import { StatusBar } from "components/status-bar.slint";
 import { ComposePanel } from "components/compose-panel.slint";
 import { AccountsDialog } from "components/accounts-dialog.slint";
 import { ContactsDialog } from "components/contacts-dialog.slint";
-import { ContactEntry, AttachmentEntry, LayoutItem, MailFolder, MailMessage } from "types.slint";
+import { ContactEntry, AttachmentEntry, EditorRect, LayoutItem, MailFolder, MailMessage } from "types.slint";
 import { Theme } from "themes/theme.slint";
 
 // Re-export the theme global so the Rust side can flip it at runtime.
@@ -30,12 +30,16 @@ export component MainWindow inherits Window {
     in property <[string]> attachment-names;
     in property <string> compose-from: "";
     in property <bool> compose-can-send: false;
-    in property <[LayoutItem]> compose-preview-items;
-    in property <int> compose-preview-height: 0;
     in property <[ContactEntry]> contacts;
     in property <[AttachmentEntry]> current-attachments;
 
-    in-out property <string> compose-body: "";
+    // WYSIWYG editor state (OpenWrite layout rendered by Slint)
+    in property <[LayoutItem]> editor-items;
+    in property <int> editor-height: 0;
+    in property <[EditorRect]> editor-selection;
+    in property <int> editor-caret-x: 0;
+    in property <int> editor-caret-y: 0;
+    in property <int> editor-caret-height: 0;
 
     in-out property <int> selected-message: -1;
     in-out property <int> account-index: 0;
@@ -57,8 +61,8 @@ export component MainWindow inherits Window {
     callback theme-toggled();
     callback toolbar-action(string);
     callback quick-link(string);
-    callback save-draft(string, string, string);
-    callback send-mail(string, string, string);
+    callback save-draft(string, string);
+    callback send-mail(string, string);
     callback attach-files();
     callback sync-clicked();
     callback account-changed(int);
@@ -77,8 +81,8 @@ export component MainWindow inherits Window {
     callback attachment-open(int);
     callback attachment-save(int);
     callback compose-new();
-    callback compose-format(string, int, int);
-    callback compose-changed(string);
+    callback compose-format(string);
+    callback compose-key(string, string, bool, bool);
 
     VerticalLayout {
         spacing: 0;
@@ -151,28 +155,31 @@ export component MainWindow inherits Window {
 
     if root.compose-open : ComposePanel {
         width: 680px;
-        height: 580px;
+        height: 600px;
         x: (root.width - 680px) / 2;
-        y: (root.height - 580px) / 2;
+        y: (root.height - 600px) / 2;
 
         from-label: root.compose-from;
         attachment-names: root.attachment-names;
         can-send: root.compose-can-send;
-        preview-items: root.compose-preview-items;
-        preview-height: root.compose-preview-height;
-        compose-body <=> root.compose-body;
+        editor-items: root.editor-items;
+        editor-height: root.editor-height;
+        editor-selection: root.editor-selection;
+        caret-x: root.editor-caret-x;
+        caret-y: root.editor-caret-y;
+        caret-height: root.editor-caret-height;
 
-        save-draft(to, subject, body) => {
+        save-draft(to, subject) => {
             root.compose-open = false;
-            root.save-draft(to, subject, body);
+            root.save-draft(to, subject);
         }
-        send-mail(to, subject, body) => {
+        send-mail(to, subject) => {
             root.compose-open = false;
-            root.send-mail(to, subject, body);
+            root.send-mail(to, subject);
         }
         attach-files => { root.attach-files(); }
-        format-requested(kind, start, end) => { root.compose-format(kind, start, end); }
-        body-changed(text) => { root.compose-changed(text); }
+        format(kind) => { root.compose-format(kind); }
+        editor-key(kind, text, ctrl, shift) => { root.compose-key(kind, text, ctrl, shift); }
         cancelled => { root.compose-open = false; }
     }
 

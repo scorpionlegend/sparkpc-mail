@@ -1,7 +1,7 @@
-import { LineEdit, ScrollView } from "std-widgets.slint";
+import { LineEdit } from "std-widgets.slint";
 import { Theme } from "../themes/theme.slint";
 import { EditorCanvas } from "editor-canvas.slint";
-import { LayoutItem } from "../types.slint";
+import { EditorRect, LayoutItem } from "../types.slint";
 
 component SparkButton inherits Rectangle {
     in property <string> text;
@@ -71,23 +71,25 @@ component FormatButton inherits Rectangle {
     }
 }
 
-// Composer. Formatting is Markdown-lite over a plain editor, rendered live
-// through a styled preview, then converted to HTML when sending. True
-// inline-styled editing is not offered by Slint's text input yet.
+// Composer with a WYSIWYG editing canvas backed by OpenWrite.
 export component ComposePanel inherits Rectangle {
     in property <string> from-label;
     in property <[string]> attachment-names;
     in property <bool> can-send: false;
-    in property <[LayoutItem]> preview-items;
-    in property <int> preview-height: 0;
-    in-out property <string> compose-body: "";
 
-    callback save-draft(string, string, string);
-    callback send-mail(string, string, string);
+    in property <[LayoutItem]> editor-items;
+    in property <int> editor-height: 0;
+    in property <[EditorRect]> editor-selection;
+    in property <int> caret-x: 0;
+    in property <int> caret-y: 0;
+    in property <int> caret-height: 0;
+
+    callback save-draft(string, string);
+    callback send-mail(string, string);
     callback attach-files();
     callback cancelled();
-    callback format-requested(string, int, int);
-    callback body-changed(string);
+    callback format(string);
+    callback editor-key(string, string, bool, bool);
 
     background: Theme.panel-bg;
     border-radius: Theme.radius-lg;
@@ -201,30 +203,24 @@ export component ComposePanel inherits Rectangle {
                     spacing: 2px;
                     FormatButton {
                         label: "B";
-                        clicked => {
-                            root.format-requested("bold", body-input.cursor-position-byte-offset, body-input.anchor-position-byte-offset);
-                        }
+                        clicked => { root.format("bold"); }
                     }
                     FormatButton {
                         label: "I";
                         italic: true;
-                        clicked => {
-                            root.format-requested("italic", body-input.cursor-position-byte-offset, body-input.anchor-position-byte-offset);
-                        }
+                        clicked => { root.format("italic"); }
                     }
                     FormatButton {
                         label: "U";
                         underlined: true;
-                        clicked => {
-                            root.format-requested("underline", body-input.cursor-position-byte-offset, body-input.anchor-position-byte-offset);
-                        }
+                        clicked => { root.format("underline"); }
                     }
                     Rectangle {
                         horizontal-stretch: 1;
                         background: transparent;
                     }
                     Text {
-                        text: "Select text, then format · Ctrl+B / I / U · live preview below";
+                        text: "Click the editor, then type · Ctrl+B / I / U · Ctrl+Z to undo";
                         font-size: 10px;
                         color: Theme.text-muted;
                         vertical-alignment: center;
@@ -232,68 +228,24 @@ export component ComposePanel inherits Rectangle {
                 }
             }
 
-            // Editor
-            FocusScope {
-                vertical-stretch: 1;
-                key-pressed(event) => {
-                    if ((event.modifiers.control || event.modifiers.meta)
-                        && (event.text == "b" || event.text == "i" || event.text == "u")) {
-                        root.format-requested(
-                            event.text == "b" ? "bold" : event.text == "i" ? "italic" : "underline",
-                            body-input.cursor-position-byte-offset,
-                            body-input.anchor-position-byte-offset
-                        );
-                        accept
-                    } else {
-                        reject
-                    }
-                }
-
-                Rectangle {
-                    height: 100%;
-                    background: Theme.list-bg;
-                    border-radius: 4px;
-                    border-width: 1px;
-                    border-color: Theme.border-color;
-
-                    ScrollView {
-                        VerticalLayout {
-                            padding: 6px;
-                            body-input := TextInput {
-                                text <=> root.compose-body;
-                                single-line: false;
-                                wrap: word-wrap;
-                                font-size: 13px;
-                                color: Theme.text-color;
-                                edited => { root.body-changed(body-input.text); }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Live layout preview (OpenWrite layout rendered by Slint)
+            // WYSIWYG editor
             Rectangle {
-                height: 120px;
-                background: Theme.panel-alt-bg;
+                vertical-stretch: 1;
+                min-height: 180px;
+                background: Theme.list-bg;
                 border-radius: 4px;
                 border-width: 1px;
                 border-color: Theme.border-color;
 
-                VerticalLayout {
-                    padding: 6px;
-                    spacing: 2px;
-                    Text {
-                        text: "PREVIEW";
-                        font-size: 9px;
-                        font-weight: 700;
-                        color: Theme.text-muted;
-                        height: 12px;
-                    }
-                    EditorCanvas {
-                        vertical-stretch: 1;
-                        items: root.preview-items;
-                        content-height: root.preview-height;
+                EditorCanvas {
+                    items: root.editor-items;
+                    content-height: root.editor-height;
+                    selection-rects: root.editor-selection;
+                    caret-x: root.caret-x;
+                    caret-y: root.caret-y;
+                    caret-height: root.caret-height;
+                    editor-key(command, chars, ctrl, shift) => {
+                        root.editor-key(command, chars, ctrl, shift);
                     }
                 }
             }
@@ -344,7 +296,7 @@ export component ComposePanel inherits Rectangle {
                 SparkButton {
                     text: "Save Draft";
                     clicked => {
-                        root.save-draft(to-field.text, subject-field.text, body-input.text);
+                        root.save-draft(to-field.text, subject-field.text);
                     }
                 }
                 SparkButton {
@@ -352,7 +304,7 @@ export component ComposePanel inherits Rectangle {
                     primary: true;
                     enabled: root.can-send;
                     clicked => {
-                        root.send-mail(to-field.text, subject-field.text, body-input.text);
+                        root.send-mail(to-field.text, subject-field.text);
                     }
                 }
             }

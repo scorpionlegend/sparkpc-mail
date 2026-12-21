@@ -117,6 +117,36 @@ fn layout_model(items: Vec<composer::LayoutItem>) -> (ModelRc<LayoutItem>, i32) 
     (ModelRc::new(VecModel::from(ui_items)), bottom.ceil() as i32 + 6)
 }
 
+/// Push the current document layout, caret and selection to the Slint canvas.
+fn publish_editor(ui: &MainWindow, state: &mut AppState) {
+    let (items, height) = layout_model(state.composer.layout_items(620.0));
+    ui.set_editor_items(items);
+    ui.set_editor_height(height);
+
+    if let Some(caret) = state.composer.caret_rect() {
+        ui.set_editor_caret_x(caret.x.round() as i32);
+        ui.set_editor_caret_y(caret.y.round() as i32);
+        ui.set_editor_caret_height(caret.height.round().max(10.0) as i32);
+    } else {
+        ui.set_editor_caret_x(0);
+        ui.set_editor_caret_y(0);
+        ui.set_editor_caret_height(0);
+    }
+
+    let selection: Vec<EditorRect> = state
+        .composer
+        .selection_rects()
+        .iter()
+        .map(|rect| EditorRect {
+            x: rect.x.round() as i32,
+            y: rect.y.round() as i32,
+            width: rect.width.ceil() as i32,
+            height: rect.height.ceil() as i32,
+        })
+        .collect();
+    ui.set_editor_selection(ModelRc::new(VecModel::from(selection)));
+}
+
 fn contact_entries(contacts: &[crate::database::Contact]) -> Vec<ContactEntry> {
     contacts
         .iter()
@@ -807,33 +837,12 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
         let state = state.clone();
         ui.on_compose_new(move || {
             let ui = weak.unwrap();
-            {
-                let mut st = state.borrow_mut();
-                st.attachments.clear();
-                st.composer = composer::Composer::new();
-            }
-            ui.set_attachment_names(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
-            ui.set_compose_body(SharedString::new());
-            ui.set_compose_preview_items(ModelRc::new(VecModel::from(Vec::<LayoutItem>::new())));
-            ui.set_compose_preview_height(0);
-            ui.set_compose_open(true);
-        });
-    }
-
-    // Composer: live styled preview while typing
-    {
-        let weak = weak.clone();
-        let state = state.clone();
-        ui.on_compose_changed(move |text| {
-            let ui = weak.unwrap();
             let mut st = state.borrow_mut();
-            if let Err(error) = st.composer.set_text(text.as_str()) {
-                set_status(&ui, format!("Composer: {error}"));
-                return;
-            }
-            let (items, height) = layout_model(st.composer.layout_items(560.0));
-            ui.set_compose_preview_items(items);
-            ui.set_compose_preview_height(height);
+            st.attachments.clear();
+            st.composer = composer::Composer::new();
+            ui.set_attachment_names(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+            publish_editor(&ui, &mut st);
+            ui.set_compose_open(true);
         });
     }
 
@@ -841,21 +850,29 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
     {
         let weak = weak.clone();
         let state = state.clone();
-        ui.on_compose_format(move |kind, cursor, anchor| {
+        ui.on_compose_format(move |kind| {
             let ui = weak.unwrap();
             let mut st = state.borrow_mut();
-            if let Err(error) = st.composer.apply_format(
-                kind.as_str(),
-                cursor.max(0) as usize,
-                anchor.max(0) as usize,
-            ) {
+            if let Err(error) = st.composer.apply_format(kind.as_str()) {
                 set_status(&ui, format!("Formatting failed: {error}"));
                 return;
             }
-            ui.set_compose_body(st.composer.text().into());
-            let (items, height) = layout_model(st.composer.layout_items(560.0));
-            ui.set_compose_preview_items(items);
-            ui.set_compose_preview_height(height);
+            publish_editor(&ui, &mut st);
+        });
+    }
+
+    // Composer: keyboard input on the WYSIWYG canvas
+    {
+        let weak = weak.clone();
+        let state = state.clone();
+        ui.on_compose_key(move |kind, text, ctrl, shift| {
+            let ui = weak.unwrap();
+            let mut st = state.borrow_mut();
+            if let Err(error) = st.composer.handle_key(kind.as_str(), text.as_str(), ctrl, shift) {
+                set_status(&ui, format!("Editor: {error}"));
+                return;
+            }
+            publish_editor(&ui, &mut st);
         });
     }
 
@@ -1185,11 +1202,9 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
     {
         let weak = weak.clone();
         let state = state.clone();
-        ui.on_send_mail(move |to, subject, body| {
+        ui.on_send_mail(move |to, subject| {
             let ui = weak.unwrap();
-            let mut st = state.borrow_mut();
-            // Make sure the document reflects the editor text.
-            let _ = st.composer.set_text(body.as_str());
+            let st = state.borrow();
             let Some(account) = current_account(&st).cloned() else {
                 set_status(&ui, "Add an account before sending mail.");
                 return;
@@ -1268,10 +1283,9 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
     {
         let weak = weak.clone();
         let state = state.clone();
-        ui.on_save_draft(move |to, subject, body| {
+        ui.on_save_draft(move |to, subject| {
             let ui = weak.unwrap();
             let mut st = state.borrow_mut();
-            let _ = st.composer.set_text(body.as_str());
             let Some(account) = current_account(&st).cloned() else {
                 set_status(&ui, "Add an account before saving drafts.");
                 return;
