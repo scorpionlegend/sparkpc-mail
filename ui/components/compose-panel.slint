@@ -1,5 +1,7 @@
 import { LineEdit, ScrollView } from "std-widgets.slint";
 import { Theme } from "../themes/theme.slint";
+import { EditorCanvas } from "editor-canvas.slint";
+import { LayoutItem } from "../types.slint";
 
 component SparkButton inherits Rectangle {
     in property <string> text;
@@ -76,7 +78,8 @@ export component ComposePanel inherits Rectangle {
     in property <string> from-label;
     in property <[string]> attachment-names;
     in property <bool> can-send: false;
-    in property <styled-text> preview;
+    in property <[LayoutItem]> preview-items;
+    in property <int> preview-height: 0;
     in-out property <string> compose-body: "";
 
     callback save-draft(string, string, string);
@@ -269,9 +272,9 @@ export component ComposePanel inherits Rectangle {
                 }
             }
 
-            // Live styled preview
+            // Live layout preview (OpenWrite layout rendered by Slint)
             Rectangle {
-                height: 96px;
+                height: 120px;
                 background: Theme.panel-alt-bg;
                 border-radius: 4px;
                 border-width: 1px;
@@ -287,12 +290,10 @@ export component ComposePanel inherits Rectangle {
                         color: Theme.text-muted;
                         height: 12px;
                     }
-                    ScrollView {
+                    EditorCanvas {
                         vertical-stretch: 1;
-                        StyledText {
-                            text: root.preview;
-                            default-color: Theme.text-color;
-                        }
+                        items: root.preview-items;
+                        content-height: root.preview-height;
                     }
                 }
             }

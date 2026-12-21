@@ -89,9 +89,32 @@ fn set_status(ui: &MainWindow, text: impl Into<SharedString>) {
     ui.set_status_text(text.into());
 }
 
-fn preview_markdown(text: &str) -> slint::StyledText {
-    slint::StyledText::from_markdown(text)
-        .unwrap_or_else(|_| slint::StyledText::from_plain_text(text))
+fn layout_model(items: Vec<composer::LayoutItem>) -> (ModelRc<LayoutItem>, i32) {
+    let mut bottom = 0.0f32;
+    let ui_items: Vec<LayoutItem> = items
+        .iter()
+        .map(|item| {
+            bottom = bottom.max(item.y + item.height);
+            LayoutItem {
+                x: item.x.round() as i32,
+                y: item.y.round() as i32,
+                width: item.width.ceil() as i32,
+                height: item.height.ceil() as i32,
+                text: item.text.as_str().into(),
+                font_size: item.size_pt.round().max(1.0) as i32,
+                bold: item.bold,
+                italic: item.italic,
+                underline: item.underline,
+                color: slint::Color::from_argb_u8(
+                    item.color.alpha,
+                    item.color.red,
+                    item.color.green,
+                    item.color.blue,
+                ),
+            }
+        })
+        .collect();
+    (ModelRc::new(VecModel::from(ui_items)), bottom.ceil() as i32 + 6)
 }
 
 fn contact_entries(contacts: &[crate::database::Contact]) -> Vec<ContactEntry> {
@@ -791,7 +814,8 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
             }
             ui.set_attachment_names(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
             ui.set_compose_body(SharedString::new());
-            ui.set_compose_preview(slint::StyledText::default());
+            ui.set_compose_preview_items(ModelRc::new(VecModel::from(Vec::<LayoutItem>::new())));
+            ui.set_compose_preview_height(0);
             ui.set_compose_open(true);
         });
     }
@@ -807,7 +831,9 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
                 set_status(&ui, format!("Composer: {error}"));
                 return;
             }
-            ui.set_compose_preview(preview_markdown(&st.composer.preview_markdown()));
+            let (items, height) = layout_model(st.composer.layout_items(560.0));
+            ui.set_compose_preview_items(items);
+            ui.set_compose_preview_height(height);
         });
     }
 
@@ -827,7 +853,9 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
                 return;
             }
             ui.set_compose_body(st.composer.text().into());
-            ui.set_compose_preview(preview_markdown(&st.composer.preview_markdown()));
+            let (items, height) = layout_model(st.composer.layout_items(560.0));
+            ui.set_compose_preview_items(items);
+            ui.set_compose_preview_height(height);
         });
     }
 

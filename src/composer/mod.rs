@@ -7,7 +7,8 @@
 //! the real selection via `apply_character_format`.
 
 use openwrite::{
-    CharacterFormat, CharacterFormatChange, Document, Position, Selection,
+    CharacterFormat, CharacterFormatChange, Color, Document, DocumentLayout, LayoutOptions,
+    Position, Selection, TextShaper,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +33,25 @@ pub struct Composer {
     document: Document,
     /// Format applied to newly typed text (toggled with a collapsed caret).
     typing: CharacterFormat,
+    shaper: TextShaper,
+    layout: Option<DocumentLayout>,
+    layout_width_pt: f32,
+}
+
+/// One positioned text run from the OpenWrite layout, ready for the Slint
+/// canvas. Coordinates are in typographic points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutItem {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub text: String,
+    pub size_pt: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub color: Color,
 }
 
 impl Default for Composer {
@@ -45,6 +65,9 @@ impl Composer {
         Self {
             document: Document::new(),
             typing: CharacterFormat::default(),
+            shaper: TextShaper::with_system_fonts(),
+            layout: None,
+            layout_width_pt: 0.0,
         }
     }
 
@@ -105,6 +128,7 @@ impl Composer {
             let at = self.position_at(prefix);
             self.insert_multiline(at, &normalized[prefix..new_end])?;
         }
+        self.layout = None;
         Ok(())
     }
 
@@ -213,7 +237,71 @@ impl Composer {
                 CharacterFormatChange::Underline(!self.all_formatted(selection, |f| f.underline))
             }
         };
-        self.document.apply_character_format(selection, change)
+        let result = self.document.apply_character_format(selection, change);
+        self.layout = None;
+        result
+    }
+
+    /// Lay the document out at `width_pt` and return positioned text runs.
+    ///
+    /// This is the Slint rendering half of the WYSIWYG surface: each run
+    /// carries the source text, its absolute rectangle and its formatting.
+    pub fn layout_items(&mut self, width_pt: f32) -> Vec<LayoutItem> {
+        let width = width_pt.max(1.0);
+        if self.layout.is_none() || (self.layout_width_pt - width).abs() > 0.5 {
+            let options = LayoutOptions::new(width);
+            match self.document.layout(&self.shaper, &options) {
+                Ok(layout) => {
+                    self.layout = Some(layout);
+                    self.layout_width_pt = width;
+                }
+                Err(_) => return Vec::new(),
+            }
+        }
+
+        let Some(layout) = &self.layout else {
+            return Vec::new();
+        };
+
+        let mut items = Vec::new();
+        for block in layout.blocks() {
+            let Ok(paragraph) = self.document.paragraph(block.block_index) else {
+                continue;
+            };
+            let paragraph_text = paragraph.text();
+            for line in &block.lines {
+                for run in &line.runs {
+                    let (Some(first), Some(last)) = (run.glyphs.first(), run.glyphs.last()) else {
+                        continue;
+                    };
+                    let start = run.text_range.start.min(paragraph_text.len());
+                    let end = run.text_range.end.min(paragraph_text.len());
+                    if start >= end
+                        || !paragraph_text.is_char_boundary(start)
+                        || !paragraph_text.is_char_boundary(end)
+                    {
+                        continue;
+                    }
+                    let text = &paragraph_text[start..end];
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    items.push(LayoutItem {
+                        x: first.x,
+                        y: line.rect.y,
+                        width: (last.x + last.advance - first.x).max(1.0),
+                        height: line.rect.height,
+                        text: text.to_string(),
+                        size_pt: run.size_pt,
+                        bold: run.format.bold,
+                        italic: run.format.italic,
+                        underline: run.format.underline,
+                        color: run.format.color.unwrap_or(Color::BLACK),
+                    });
+                }
+            }
+        }
+        items
     }
 
     /// Markdown for the live Slint `StyledText` preview.
@@ -324,6 +412,20 @@ mod tests {
         let mut composer = Composer::new();
         composer.set_text("2 * 3 = 6").unwrap();
         assert!(composer.preview_markdown().contains("2 \\* 3 = 6"));
+    }
+
+    #[test]
+    fn layout_produces_positioned_runs() {
+        let mut composer = Composer::new();
+        composer.set_text("Hello layout world").unwrap();
+        let items = composer.layout_items(400.0);
+        assert!(!items.is_empty(), "layout should produce text runs");
+        let joined: String = items.iter().map(|item| item.text.clone()).collect();
+        assert!(joined.contains("Hello"));
+        for item in &items {
+            assert!(item.x >= 0.0 && item.y >= 0.0);
+            assert!(item.width > 0.0 && item.height > 0.0);
+        }
     }
 
     #[test]

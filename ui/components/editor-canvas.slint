@@ -1,0 +1,53 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../themes/theme.slint";
+import { LayoutItem } from "../types.slint";
+
+// Renders OpenWrite's laid-out text runs at their absolute positions.
+// This is the rendering half of the WYSIWYG editor: input handling will
+// move onto this canvas in a follow-up.
+export component EditorCanvas inherits Rectangle {
+    in property <[LayoutItem]> items;
+    in property <int> content-height: 0;
+
+    background: transparent;
+
+    ScrollView {
+        VerticalLayout {
+            Rectangle {
+                height: max(root.content-height, 48) * 1px;
+                background: transparent;
+
+                for item in root.items : Rectangle {
+                    x: item.x * 1px;
+                    y: item.y * 1px;
+                    width: item.width * 1px;
+                    height: item.height * 1px;
+                    background: transparent;
+
+                    Text {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        text: item.text;
+                        font-size: item.font-size * 1px;
+                        font-weight: item.bold ? 700 : 400;
+                        font-italic: item.italic;
+                        color: item.color;
+                        vertical-alignment: top;
+                        overflow: clip;
+                    }
+
+                    // Slint's Text has no underline property; draw one.
+                    if item.underline : Rectangle {
+                        x: 0;
+                        y: parent.height - 2px;
+                        width: parent.width;
+                        height: 1px;
+                        background: item.color;
+                    }
+                }
+            }
+        }
+    }
+}
