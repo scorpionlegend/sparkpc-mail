@@ -55,6 +55,7 @@ struct AppState {
     change_tx: std::sync::mpsc::Sender<ChangeMsg>,
     /// Account id + stop flag of the running IDLE watcher.
     idle_stop: Option<(i64, Arc<AtomicBool>)>,
+    composer: composer::Composer,
 }
 
 fn glyph_for(kind: &str) -> &'static str {
@@ -786,6 +787,7 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
             {
                 let mut st = state.borrow_mut();
                 st.attachments.clear();
+                st.composer = composer::Composer::new();
             }
             ui.set_attachment_names(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
             ui.set_compose_body(SharedString::new());
@@ -797,29 +799,35 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
     // Composer: live styled preview while typing
     {
         let weak = weak.clone();
+        let state = state.clone();
         ui.on_compose_changed(move |text| {
             let ui = weak.unwrap();
-            ui.set_compose_preview(preview_markdown(text.as_str()));
+            let mut st = state.borrow_mut();
+            if let Err(error) = st.composer.set_text(text.as_str()) {
+                set_status(&ui, format!("Composer: {error}"));
+                return;
+            }
+            ui.set_compose_preview(preview_markdown(&st.composer.preview_markdown()));
         });
     }
 
     // Composer: apply formatting to the selection
     {
         let weak = weak.clone();
+        let state = state.clone();
         ui.on_compose_format(move |kind, cursor, anchor| {
             let ui = weak.unwrap();
-            let Some(format) = composer::Format::from_str(kind.as_str()) else {
-                return;
-            };
-            let text = ui.get_compose_body();
-            let (new_text, _start, _end) = composer::toggle_format(
-                text.as_str(),
+            let mut st = state.borrow_mut();
+            if let Err(error) = st.composer.apply_format(
+                kind.as_str(),
                 cursor.max(0) as usize,
                 anchor.max(0) as usize,
-                format,
-            );
-            ui.set_compose_body(new_text.as_str().into());
-            ui.set_compose_preview(preview_markdown(&new_text));
+            ) {
+                set_status(&ui, format!("Formatting failed: {error}"));
+                return;
+            }
+            ui.set_compose_body(st.composer.text().into());
+            ui.set_compose_preview(preview_markdown(&st.composer.preview_markdown()));
         });
     }
 
@@ -1151,7 +1159,9 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
         let state = state.clone();
         ui.on_send_mail(move |to, subject, body| {
             let ui = weak.unwrap();
-            let st = state.borrow();
+            let mut st = state.borrow_mut();
+            // Make sure the document reflects the editor text.
+            let _ = st.composer.set_text(body.as_str());
             let Some(account) = current_account(&st).cloned() else {
                 set_status(&ui, "Add an account before sending mail.");
                 return;
@@ -1169,8 +1179,8 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
             let outgoing = mail::send::OutgoingMessage {
                 to: recipients,
                 subject: subject.to_string(),
-                text: composer::to_plain_text(body.as_str()),
-                html: Some(composer::to_html(body.as_str())),
+                text: st.composer.text(),
+                html: Some(st.composer.html()),
                 attachments: st
                     .attachments
                     .iter()
@@ -1233,6 +1243,7 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
         ui.on_save_draft(move |to, subject, body| {
             let ui = weak.unwrap();
             let mut st = state.borrow_mut();
+            let _ = st.composer.set_text(body.as_str());
             let Some(account) = current_account(&st).cloned() else {
                 set_status(&ui, "Add an account before saving drafts.");
                 return;
@@ -1251,8 +1262,8 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
                 sender_address: account.email.clone(),
                 recipients: to.to_string(),
                 date: "Just now".into(),
-                body_text: composer::to_plain_text(body.as_str()),
-                body_html: composer::to_html(body.as_str()),
+                body_text: st.composer.text(),
+                body_html: st.composer.html(),
                 ..Default::default()
             };
             match st.db.insert_message(drafts.id, &message) {
@@ -1494,6 +1505,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         online: false,
         change_tx,
         idle_stop: None,
+        composer: composer::Composer::new(),
     };
 
     // Pick the Inbox of the first account, if one exists.

@@ -28,6 +28,9 @@ lettre = { version = "0.11", default-features = false, features = [
 ] }
 mail-parser = "0.9"
 
+# Rich-text editing engine for the composer
+openwrite = "0.1"
+
 # OAuth 2.0 (authorization code + PKCE, loopback redirect)
 ureq = { version = "2", features = ["json", "tls"] }
 sha2 = "0.10"

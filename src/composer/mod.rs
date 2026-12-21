@@ -1,12 +1,14 @@
-//! Rich composer helpers.
+//! Rich composer backed by the OpenWrite engine.
 //!
-//! The editing surface is plain text with lightweight markup, because
-//! Slint's text input cannot render mixed inline styles while editing.
-//! Formatting is expressed with Markdown-style markers (`**bold**`,
-//! `*italic*`, `__underline__`), rendered live with Slint's `StyledText`
-//! preview, and converted to real HTML for outgoing mail.
-//!
-//! Everything here is pure string processing so it is fully unit-testable.
+//! The Slint text input remains the editing surface (Slint has no inline
+//! rich-text editor), but the document model, formatting ranges and HTML
+//! export are OpenWrite's. Every text edit is diffed into OpenWrite
+//! insert/delete operations so formatting survives typing, and B/I/U act on
+//! the real selection via `apply_character_format`.
+
+use openwrite::{
+    CharacterFormat, CharacterFormatChange, Document, Position, Selection,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -24,206 +26,245 @@ impl Format {
             _ => None,
         }
     }
+}
 
-    pub fn marker(self) -> &'static str {
-        match self {
-            Format::Bold => "**",
-            Format::Italic => "*",
-            Format::Underline => "__",
+pub struct Composer {
+    document: Document,
+    /// Format applied to newly typed text (toggled with a collapsed caret).
+    typing: CharacterFormat,
+}
+
+impl Default for Composer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Composer {
+    pub fn new() -> Self {
+        Self {
+            document: Document::new(),
+            typing: CharacterFormat::default(),
         }
     }
-}
 
-const BOLD: &str = "**";
-const UNDERLINE: &str = "__";
-const ITALIC: &str = "*";
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Style {
-    bold: bool,
-    italic: bool,
-    underline: bool,
-}
-
-fn clamp_boundary(text: &str, mut index: usize) -> usize {
-    index = index.min(text.len());
-    while index > 0 && !text.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
-}
-
-/// Toggle a format around a byte-offset selection.
-///
-/// Returns the new text and the selection to restore (the formatted content
-/// stays selected, or the caret sits between a freshly inserted marker pair).
-pub fn toggle_format(
-    text: &str,
-    start: usize,
-    end: usize,
-    format: Format,
-) -> (String, usize, usize) {
-    let low = clamp_boundary(text, start.min(end));
-    let high = clamp_boundary(text, start.max(end));
-    let marker = format.marker();
-
-    // No selection: insert an empty marker pair and put the caret inside.
-    if low == high {
-        let mut out = String::with_capacity(text.len() + marker.len() * 2);
-        out.push_str(&text[..low]);
-        out.push_str(marker);
-        out.push_str(marker);
-        out.push_str(&text[low..]);
-        let caret = low + marker.len();
-        return (out, caret, caret);
+    pub fn text(&self) -> String {
+        self.document.plain_text()
     }
 
-    let selection = &text[low..high];
-
-    // Markers included in the selection: unwrap them.
-    if selection.len() >= marker.len() * 2
-        && selection.starts_with(marker)
-        && selection.ends_with(marker)
-    {
-        let inner = &selection[marker.len()..selection.len() - marker.len()];
-        let mut out = String::with_capacity(text.len() - marker.len() * 2);
-        out.push_str(&text[..low]);
-        out.push_str(inner);
-        out.push_str(&text[high..]);
-        return (out, low, low + inner.len());
+    pub fn html(&self) -> String {
+        openwrite::to_html_fragment(&self.document).unwrap_or_default()
     }
 
-    // Markers just outside the selection: unwrap those too.
-    if low >= marker.len()
-        && text[..low].ends_with(marker)
-        && text[high..].starts_with(marker)
-    {
-        let mut out = String::with_capacity(text.len() - marker.len() * 2);
-        out.push_str(&text[..low - marker.len()]);
-        out.push_str(selection);
-        out.push_str(&text[high + marker.len()..]);
-        return (
-            out,
-            low - marker.len(),
-            high - marker.len(),
-        );
-    }
-
-    // Wrap the selection.
-    let mut out = String::with_capacity(text.len() + marker.len() * 2);
-    out.push_str(&text[..low]);
-    out.push_str(marker);
-    out.push_str(selection);
-    out.push_str(marker);
-    out.push_str(&text[high..]);
-    (out, low + marker.len(), high + marker.len())
-}
-
-/// Split one line into styled chunks. Unmatched markers simply toggle style.
-fn segments(line: &str) -> Vec<(String, Style)> {
-    let mut out = Vec::new();
-    let mut style = Style::default();
-    let mut buffer = String::new();
-    let mut rest = line;
-
-    while !rest.is_empty() {
-        if rest.starts_with(BOLD) {
-            if !buffer.is_empty() {
-                out.push((std::mem::take(&mut buffer), style));
-            }
-            style.bold = !style.bold;
-            rest = &rest[BOLD.len()..];
-        } else if rest.starts_with(UNDERLINE) {
-            if !buffer.is_empty() {
-                out.push((std::mem::take(&mut buffer), style));
-            }
-            style.underline = !style.underline;
-            rest = &rest[UNDERLINE.len()..];
-        } else if rest.starts_with(ITALIC) {
-            if !buffer.is_empty() {
-                out.push((std::mem::take(&mut buffer), style));
-            }
-            style.italic = !style.italic;
-            rest = &rest[ITALIC.len()..];
-        } else {
-            let ch = rest.chars().next().unwrap();
-            buffer.push(ch);
-            rest = &rest[ch.len_utf8()..];
+    /// Replace the editor text, turning the change into a minimal
+    /// insert/delete so existing formatting is preserved.
+    pub fn set_text(&mut self, text: &str) -> openwrite::Result<()> {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let old = self.document.plain_text();
+        if old == normalized {
+            return Ok(());
         }
+
+        let old_bytes = old.as_bytes();
+        let new_bytes = normalized.as_bytes();
+
+        let mut prefix = 0;
+        while prefix < old_bytes.len()
+            && prefix < new_bytes.len()
+            && old_bytes[prefix] == new_bytes[prefix]
+        {
+            prefix += 1;
+        }
+        while prefix > 0 && !old.is_char_boundary(prefix) {
+            prefix -= 1;
+        }
+
+        let mut suffix = 0;
+        while suffix < old_bytes.len() - prefix
+            && suffix < new_bytes.len() - prefix
+            && old_bytes[old_bytes.len() - 1 - suffix] == new_bytes[new_bytes.len() - 1 - suffix]
+        {
+            suffix += 1;
+        }
+        while suffix > 0
+            && (!old.is_char_boundary(old.len() - suffix)
+                || !normalized.is_char_boundary(normalized.len() - suffix))
+        {
+            suffix -= 1;
+        }
+
+        let old_end = old.len() - suffix;
+        let new_end = normalized.len() - suffix;
+
+        if old_end > prefix {
+            let start = self.position_at(prefix);
+            let end = self.position_at(old_end);
+            self.document.delete_range(start, end)?;
+        }
+        if new_end > prefix {
+            let at = self.position_at(prefix);
+            self.insert_multiline(at, &normalized[prefix..new_end])?;
+        }
+        Ok(())
     }
-    if !buffer.is_empty() {
-        out.push((buffer, style));
+
+    fn insert_multiline(&mut self, position: Position, text: &str) -> openwrite::Result<Position> {
+        let format = self.typing.clone();
+        let mut position = position;
+        let mut parts = text.split('\n');
+        if let Some(first) = parts.next() {
+            if !first.is_empty() {
+                position = self.document.insert_text(position, first, format.clone())?;
+            }
+        }
+        for part in parts {
+            position = self.document.insert_paragraph_break(position)?;
+            if !part.is_empty() {
+                position = self.document.insert_text(position, part, format.clone())?;
+            }
+        }
+        Ok(position)
     }
-    out
+
+    /// Map a flat byte offset in the plain text to an OpenWrite position.
+    pub fn position_at(&self, flat: usize) -> Position {
+        let mut remaining = flat;
+        for index in 0..self.document.block_count() {
+            let len = self
+                .document
+                .paragraph(index)
+                .map(|paragraph| paragraph.text_len_bytes())
+                .unwrap_or(0);
+            if remaining <= len {
+                return Position::new(index, remaining);
+            }
+            remaining = remaining.saturating_sub(len + 1);
+        }
+        Position::end_of(&self.document)
+    }
+
+    fn all_formatted(
+        &self,
+        selection: Selection,
+        check: impl Fn(&CharacterFormat) -> bool,
+    ) -> bool {
+        let start = selection.start();
+        let end = selection.end();
+        let mut any = false;
+        for index in start.block()..=end.block() {
+            let Ok(paragraph) = self.document.paragraph(index) else {
+                continue;
+            };
+            let mut offset = 0usize;
+            for inline in paragraph.content() {
+                let Some(run) = inline.as_text() else {
+                    continue;
+                };
+                let len = run.text().len();
+                let run_start = offset;
+                let run_end = offset + len;
+                offset = run_end;
+                let sel_start = if index == start.block() { start.offset() } else { 0 };
+                let sel_end = if index == end.block() {
+                    end.offset()
+                } else {
+                    usize::MAX
+                };
+                if len > 0 && run_start < sel_end && run_end > sel_start {
+                    any = true;
+                    if !check(run.format()) {
+                        return false;
+                    }
+                }
+            }
+        }
+        any
+    }
+
+    /// Toggle bold/italic/underline over a byte range (or set the typing
+    /// format when the range is collapsed).
+    pub fn apply_format(
+        &mut self,
+        kind: &str,
+        start: usize,
+        end: usize,
+    ) -> openwrite::Result<()> {
+        let Some(format) = Format::from_str(kind) else {
+            return Ok(());
+        };
+        let (start, end) = (start.min(end), start.max(end));
+
+        if start == end {
+            match format {
+                Format::Bold => self.typing.bold = !self.typing.bold,
+                Format::Italic => self.typing.italic = !self.typing.italic,
+                Format::Underline => self.typing.underline = !self.typing.underline,
+            }
+            return Ok(());
+        }
+
+        let selection = Selection::new(self.position_at(start), self.position_at(end));
+        let change = match format {
+            Format::Bold => CharacterFormatChange::Bold(!self.all_formatted(selection, |f| f.bold)),
+            Format::Italic => {
+                CharacterFormatChange::Italic(!self.all_formatted(selection, |f| f.italic))
+            }
+            Format::Underline => {
+                CharacterFormatChange::Underline(!self.all_formatted(selection, |f| f.underline))
+            }
+        };
+        self.document.apply_character_format(selection, change)
+    }
+
+    /// Markdown for the live Slint `StyledText` preview.
+    pub fn preview_markdown(&self) -> String {
+        let mut out = String::new();
+        for index in 0..self.document.block_count() {
+            let Ok(paragraph) = self.document.paragraph(index) else {
+                continue;
+            };
+            for inline in paragraph.content() {
+                let Some(run) = inline.as_text() else {
+                    continue;
+                };
+                let format = run.format();
+                if format.bold {
+                    out.push_str("**");
+                }
+                if format.italic {
+                    out.push('*');
+                }
+                if format.underline {
+                    out.push_str("__");
+                }
+                out.push_str(&escape_markdown(run.text()));
+                if format.underline {
+                    out.push_str("__");
+                }
+                if format.italic {
+                    out.push('*');
+                }
+                if format.bold {
+                    out.push_str("**");
+                }
+            }
+            if index + 1 < self.document.block_count() {
+                out.push('\n');
+            }
+        }
+        out
+    }
 }
 
-fn escape_html(text: &str) -> String {
+fn escape_markdown(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
+        if matches!(ch, '*' | '_' | '\\' | '`') {
+            out.push('\\');
         }
+        out.push(ch);
     }
     out
-}
-
-fn push_styled(html: &mut String, chunk: &str, style: Style) {
-    if style.bold {
-        html.push_str("<b>");
-    }
-    if style.italic {
-        html.push_str("<i>");
-    }
-    if style.underline {
-        html.push_str("<u>");
-    }
-    html.push_str(&escape_html(chunk));
-    if style.underline {
-        html.push_str("</u>");
-    }
-    if style.italic {
-        html.push_str("</i>");
-    }
-    if style.bold {
-        html.push_str("</b>");
-    }
-}
-
-/// Convert the composer markup to an HTML fragment suitable for the
-/// `text/html` MIME part. Everything is escaped; no raw user HTML passes.
-pub fn to_html(text: &str) -> String {
-    let mut html = String::new();
-    for line in text.split('\n') {
-        let line = line.trim_end_matches('\r');
-        if line.trim().is_empty() {
-            html.push_str("<br>");
-            continue;
-        }
-        html.push_str("<p>");
-        for (chunk, style) in segments(line) {
-            push_styled(&mut html, &chunk, style);
-        }
-        html.push_str("</p>");
-    }
-    html
-}
-
-/// Plain-text alternative: the same text with the formatting markers removed.
-pub fn to_plain_text(text: &str) -> String {
-    text.split('\n')
-        .map(|line| {
-            segments(line.trim_end_matches('\r'))
-                .into_iter()
-                .map(|(chunk, _)| chunk)
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 #[cfg(test)]
@@ -231,76 +272,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn html_renders_supported_formats() {
-        let html = to_html("Hello **bold** and *italic* and __under__");
-        assert!(html.contains("<b>bold</b>"));
-        assert!(html.contains("<i>italic</i>"));
-        assert!(html.contains("<u>under</u>"));
-        assert!(html.starts_with("<p>Hello "));
+    fn typing_then_formatting_exports_html() {
+        let mut composer = Composer::new();
+        composer.set_text("Hello world").unwrap();
+        let plain = composer.html();
+
+        composer.apply_format("bold", 0, 5).unwrap();
+        let bold = composer.html();
+
+        assert!(bold.contains("Hello"));
+        assert_ne!(plain, bold, "formatting must change the HTML export");
     }
 
     #[test]
-    fn html_escapes_user_content() {
-        let html = to_html("<script>alert('x')</script> & more");
-        assert!(!html.contains("<script>"));
-        assert!(html.contains("&lt;script&gt;"));
-        assert!(html.contains("&amp; more"));
+    fn formatting_toggles_back_off() {
+        let mut composer = Composer::new();
+        composer.set_text("Hello").unwrap();
+        let plain = composer.html();
+        composer.apply_format("italic", 0, 5).unwrap();
+        composer.apply_format("italic", 0, 5).unwrap();
+        assert_eq!(composer.html(), plain);
     }
 
     #[test]
-    fn html_supports_nested_styles() {
-        let html = to_html("**bold *and italic***");
-        // Bold and italic are both applied; tags may be emitted per segment.
-        assert!(html.contains("<b>bold </b>"));
-        assert!(html.contains("<b><i>and italic</i></b>"));
+    fn editing_after_formatting_keeps_the_formatting() {
+        let mut composer = Composer::new();
+        composer.set_text("abc").unwrap();
+        composer.apply_format("bold", 0, 3).unwrap();
+        composer.set_text("abc def").unwrap();
+        assert!(composer.preview_markdown().contains("**abc**"));
     }
 
     #[test]
-    fn blank_lines_become_breaks() {
-        let html = to_html("first\n\nsecond");
-        assert_eq!(html, "<p>first</p><br><p>second</p>");
+    fn deleting_text_keeps_the_document_valid() {
+        let mut composer = Composer::new();
+        composer.set_text("hello world").unwrap();
+        composer.set_text("hello").unwrap();
+        assert_eq!(composer.text(), "hello");
     }
 
     #[test]
-    fn plain_text_strips_markers() {
-        assert_eq!(to_plain_text("**bold** and *it* and __u__"), "bold and it and u");
-        assert_eq!(to_plain_text("line one\nline two"), "line one\nline two");
+    fn multiline_text_roundtrips() {
+        let mut composer = Composer::new();
+        composer.set_text("one\ntwo\n\nthree").unwrap();
+        assert_eq!(composer.text(), "one\ntwo\n\nthree");
+        assert_eq!(composer.position_at(4), Position::new(1, 0));
     }
 
     #[test]
-    fn toggle_wraps_and_keeps_content_selected() {
-        let (text, start, end) = toggle_format("hello world", 6, 11, Format::Bold);
-        assert_eq!(text, "hello **world**");
-        assert_eq!((start, end), (8, 13));
-    }
-
-    #[test]
-    fn toggle_unwraps_when_selection_includes_markers() {
-        let (text, start, end) = toggle_format("hello **world**", 6, 15, Format::Bold);
-        assert_eq!(text, "hello world");
-        assert_eq!((start, end), (6, 11));
-    }
-
-    #[test]
-    fn toggle_unwraps_markers_around_selection() {
-        let (text, start, end) = toggle_format("hello **world**", 8, 13, Format::Bold);
-        assert_eq!(text, "hello world");
-        assert_eq!((start, end), (6, 11));
-    }
-
-    #[test]
-    fn toggle_without_selection_inserts_pair_and_caret_inside() {
-        let (text, start, end) = toggle_format("ab", 1, 1, Format::Italic);
-        assert_eq!(text, "a**b");
-        assert_eq!((start, end), (2, 2));
-    }
-
-    #[test]
-    fn toggle_respects_utf8_boundaries() {
-        // "héllo": é is two bytes; a selection inside it snaps back.
-        let text = "héllo";
-        let (_, start, _) = toggle_format(text, 2, 4, Format::Bold);
-        assert!(text.is_char_boundary(start));
+    fn preview_escapes_markdown_characters() {
+        let mut composer = Composer::new();
+        composer.set_text("2 * 3 = 6").unwrap();
+        assert!(composer.preview_markdown().contains("2 \\* 3 = 6"));
     }
 
     #[test]

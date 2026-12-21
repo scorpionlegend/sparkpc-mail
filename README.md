@@ -49,16 +49,18 @@ fetched automatically by Cargo.
   and Open (benign types only, via a sanitized temp copy).
 
 ### Composer (Phase 3, in progress)
-- Rich composer with Bold / Italic / Underline applied to the current
-  selection, and a live inline-styled preview (Slint `StyledText`).
-- Outgoing mail is multipart/alternative: generated HTML plus a plain-text
-  fallback; user content is HTML-escaped, never passed through raw.
+- Rich composer powered by the **OpenWrite** rich-text engine (document
+  model, formatting ranges, HTML import/export): Bold / Italic / Underline on
+  the current selection (toolbar or Ctrl/Cmd+B/I/U) and a live inline-styled
+  preview.
+- Outgoing mail is multipart/alternative: OpenWrite's HTML export plus a
+  plain-text fallback.
 - Drafts keep both the plain-text and HTML bodies.
 
-Honest limitation: the editing surface is Markdown-lite text, not inline
-WYSIWYG - Slint's text input cannot render mixed inline styles while editing,
-and its cursor/selection are read-only from application code. The preview is
-fully styled and the sent mail is real HTML.
+Honest limitation: the editing surface is still Slint's plain text input
+(Slint cannot render mixed inline styles while editing and its cursor /
+selection are read-only), so editing is text-first with a fully styled live
+preview. The document behind it is a real rich-text model.
 - Mailbox works without any SparkPC account.
 
 ### Provider setup
