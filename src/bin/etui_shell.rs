@@ -13,6 +13,7 @@ use etui::widgets::ScrollView;
 use etui_backend_winit::WinitPlatform;
 use sparkpc_mail::accounts::Account;
 use sparkpc_mail::database::{Database, MessageSummary, StoredFolder, StoredMessage};
+use sparkpc_mail::mail;
 use sparkpc_mail::settings::Settings;
 use sparkpc_mail::ui_state::{self, STANDARD_FOLDERS};
 use std::cell::RefCell;
@@ -41,6 +42,12 @@ enum Action {
     Delete,
     SaveAttachment(usize),
     OpenAttachment(usize),
+    OpenCompose,
+    OpenReply,
+    OpenForward,
+    CloseCompose,
+    SendCompose,
+    SaveDraft,
 }
 
 fn label(text: &str, size: f32, color: Color) -> WidgetNode {
@@ -70,6 +77,14 @@ fn action_button(label_text: &str, action: Action, actions: &Rc<RefCell<Vec<Acti
     }))
 }
 
+#[derive(Clone, Debug, Default)]
+struct ComposeState {
+    to: String,
+    cc: String,
+    subject: String,
+    body: String,
+}
+
 struct MailApp {
     db: Database,
     _settings: Settings,
@@ -83,6 +98,8 @@ struct MailApp {
     show_unread_only: bool,
     search: String,
     status: String,
+    composing: bool,
+    compose: ComposeState,
 }
 
 impl MailApp {
@@ -102,6 +119,8 @@ impl MailApp {
             show_unread_only: false,
             search: String::new(),
             status: "Ready".to_owned(),
+            composing: false,
+            compose: ComposeState::default(),
         };
         app.reload();
         Ok(app)
@@ -266,6 +285,125 @@ impl MailApp {
                     }
                 }
             }
+            Action::OpenCompose => {
+                self.compose = ComposeState::default();
+                self.composing = true;
+                self.status = "Composing new message.".to_owned();
+            }
+            Action::OpenReply => {
+                if let Some(msg) = &self.selected_message {
+                    self.compose = ComposeState {
+                        to: msg.sender_address.clone(),
+                        cc: String::new(),
+                        subject: if msg.subject.to_lowercase().starts_with("re:") { msg.subject.clone() } else { format!("Re: {}", msg.subject) },
+                        body: format!("\n\n---\nOn {}, {} wrote:\n{}", msg.date, msg.sender, msg.body_text),
+                    };
+                    self.composing = true;
+                    self.status = "Replying.".to_owned();
+                } else {
+                    self.status = "Select a message to reply to.".to_owned();
+                }
+            }
+            Action::OpenForward => {
+                if let Some(msg) = &self.selected_message {
+                    self.compose = ComposeState {
+                        to: String::new(),
+                        cc: String::new(),
+                        subject: if msg.subject.to_lowercase().starts_with("fwd:") { msg.subject.clone() } else { format!("Fwd: {}", msg.subject) },
+                        body: format!("\n\n--- Forwarded message ---\nFrom: {} <{}>\nDate: {}\nSubject: {}\n\n{}", msg.sender, msg.sender_address, msg.date, msg.subject, msg.body_text),
+                    };
+                    self.composing = true;
+                    self.status = "Forwarding.".to_owned();
+                } else {
+                    self.status = "Select a message to forward.".to_owned();
+                }
+            }
+            Action::CloseCompose => {
+                self.composing = false;
+                self.status = "Compose closed.".to_owned();
+            }
+            Action::SaveDraft => {
+                let Some(account) = self.current_account().cloned() else {
+                    self.status = "Add an account before saving drafts.".to_owned();
+                    return;
+                };
+                let Some(drafts) = self.db.folder_by_kind(account.id, "drafts").ok().flatten() else {
+                    self.status = "No Drafts folder found yet. Sync the account first.".to_owned();
+                    return;
+                };
+                let message = StoredMessage {
+                    subject: if self.compose.subject.trim().is_empty() { "(no subject)".into() } else { self.compose.subject.clone() },
+                    sender: "You (draft)".into(),
+                    sender_address: account.email.clone(),
+                    recipients: self.compose.to.clone(),
+                    date: "Just now".into(),
+                    body_text: self.compose.body.clone(),
+                    ..Default::default()
+                };
+                match self.db.insert_message(drafts.id, &message) {
+                    Ok(_) => {
+                        self.selected_folder = drafts.name;
+                        self.selected_id = None;
+                        self.reload();
+                        self.composing = false;
+                        self.status = "Draft saved.".to_owned();
+                    }
+                    Err(error) => self.status = format!("Could not save draft: {error}"),
+                }
+            }
+            Action::SendCompose => {
+                let Some(account) = self.current_account().cloned() else {
+                    self.status = "Add an account before sending mail.".to_owned();
+                    return;
+                };
+                let recipients: Vec<String> = self
+                    .compose
+                    .to
+                    .split([',', ';'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if recipients.is_empty() {
+                    self.status = "Add at least one recipient.".to_owned();
+                    return;
+                }
+                let cc: Vec<String> = self
+                    .compose
+                    .cc
+                    .split([',', ';'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                let outgoing = mail::send::OutgoingMessage {
+                    to: recipients,
+                    cc,
+                    subject: self.compose.subject.clone(),
+                    text: self.compose.body.clone(),
+                    html: None,
+                    attachments: Vec::new(),
+                };
+                let db_path = Database::default_path();
+                self.status = format!("Sending via {}...", account.smtp.host);
+                let result = (|| -> anyhow::Result<()> {
+                    let credential = mail::resolve_credential(&account)?;
+                    let raw = mail::send::send(&account, &credential.as_credential(), &outgoing)?;
+                    let _ = mail::append_to_sent(&db_path, &account, credential.as_credential(), &raw);
+                    Ok(())
+                })();
+                match result {
+                    Ok(()) => {
+                        self.composing = false;
+                        self.compose = ComposeState::default();
+                        self.reload();
+                        self.status = "Message sent.".to_owned();
+                    }
+                    Err(error) => {
+                        self.status = format!("Send failed: {error:#}");
+                    }
+                }
+            }
         }
     }
 
@@ -296,7 +434,7 @@ impl MailApp {
     }
 }
 
-fn build_ui(app: &MailApp, actions: &Rc<RefCell<Vec<Action>>>, search_input_id: WidgetId) -> WidgetNode {
+fn build_ui(app: &MailApp, actions: &Rc<RefCell<Vec<Action>>>, search_input_id: WidgetId, compose_to_id: WidgetId, compose_cc_id: WidgetId, compose_subject_id: WidgetId, compose_body_id: WidgetId) -> WidgetNode {
     let account_options: Vec<String> = if app.accounts.is_empty() {
         vec!["No account".to_owned()]
     } else {
@@ -334,7 +472,8 @@ fn build_ui(app: &MailApp, actions: &Rc<RefCell<Vec<Action>>>, search_input_id: 
             .child(search_input)
             .child(action_button("Search", Action::ApplySearch(String::new()), actions))
             .child(action_button("Clear", Action::ClearSearch, actions))
-            .child(action_button("Refresh", Action::Refresh, actions)),
+            .child(action_button("Refresh", Action::Refresh, actions))
+            .child(action_button("Compose", Action::OpenCompose, actions)),
     );
 
     let mut folders = WidgetNode::new(Column::new(4.0)).child(label("FOLDERS", 10.0, MUTED));
@@ -386,11 +525,32 @@ fn build_ui(app: &MailApp, actions: &Rc<RefCell<Vec<Action>>>, search_input_id: 
             .child(WidgetNode::new(ScrollView::new()).child(list));
 
     let toolbar = WidgetNode::new(Row::new(6.0))
+        .child(action_button("Reply", Action::OpenReply, actions))
+        .child(action_button("Forward", Action::OpenForward, actions))
         .child(action_button("Mark read/unread", Action::ToggleRead, actions))
         .child(action_button("Star", Action::ToggleStar, actions))
         .child(action_button("Delete", Action::Delete, actions));
 
-    let reading = if let Some(message) = &app.selected_message {
+    let reading = if app.composing {
+        let to = WidgetNode::with_id(compose_to_id, TextInput::with_text(app.compose.to.clone()).placeholder("To"));
+        let cc = WidgetNode::with_id(compose_cc_id, TextInput::with_text(app.compose.cc.clone()).placeholder("Cc"));
+        let subject = WidgetNode::with_id(compose_subject_id, TextInput::with_text(app.compose.subject.clone()).placeholder("Subject"));
+        let body = WidgetNode::with_id(compose_body_id, TextInput::with_text(app.compose.body.clone()).placeholder("Write your message..."));
+        WidgetNode::new(Column::new(8.0))
+            .child(label("COMPOSE", 12.0, MUTED))
+            .child(WidgetNode::new(Row::new(6.0)).child(label("To:", 12.0, MUTED)).child(to))
+            .child(WidgetNode::new(Row::new(6.0)).child(label("Cc:", 12.0, MUTED)).child(cc))
+            .child(WidgetNode::new(Row::new(6.0)).child(label("Subject:", 12.0, MUTED)).child(subject))
+            .child(label("Message", 12.0, MUTED))
+            .child(body)
+            .child(
+                WidgetNode::new(Row::new(8.0))
+                    .child(action_button("Send", Action::SendCompose, actions))
+                    .child(action_button("Save draft", Action::SaveDraft, actions))
+                    .child(action_button("Discard", Action::CloseCompose, actions)),
+            )
+            .child(label("(Plain-text compose for now; rich ETUI/OpenWrite composer is the next milestone.)", 10.0, MUTED))
+    } else if let Some(message) = &app.selected_message {
         let mut col = WidgetNode::new(Column::new(6.0))
             .child(toolbar)
             .child(label(&message.subject, 16.0, INK))
@@ -469,13 +629,21 @@ struct SparkShell {
     app: MailApp,
     actions: Rc<RefCell<Vec<Action>>>,
     search_input_id: WidgetId,
+    compose_to_id: WidgetId,
+    compose_cc_id: WidgetId,
+    compose_subject_id: WidgetId,
+    compose_body_id: WidgetId,
 }
 
 impl SparkShell {
     fn new(app: MailApp) -> Self {
         let actions = Rc::new(RefCell::new(Vec::new()));
         let search_input_id = WidgetId::next();
-        let ui = Ui::new(build_ui(&app, &actions, search_input_id));
+        let compose_to_id = WidgetId::next();
+        let compose_cc_id = WidgetId::next();
+        let compose_subject_id = WidgetId::next();
+        let compose_body_id = WidgetId::next();
+        let ui = Ui::new(build_ui(&app, &actions, search_input_id, compose_to_id, compose_cc_id, compose_subject_id, compose_body_id));
         Self {
             window: None,
             ui,
@@ -485,10 +653,14 @@ impl SparkShell {
             app,
             actions,
             search_input_id,
+            compose_to_id,
+            compose_cc_id,
+            compose_subject_id,
+            compose_body_id,
         }
     }
 
-    fn read_search_text(&mut self) -> String {
+    fn read_input_text(&mut self, id: WidgetId) -> String {
         fn find(node: &mut WidgetNode, id: WidgetId) -> Option<String> {
             if node.id() == id {
                 return node.ime_context().and_then(|ctx| ctx.surrounding_text.map(|s| s.text));
@@ -500,7 +672,14 @@ impl SparkShell {
             }
             None
         }
-        find(self.ui.tree_mut().root_mut(), self.search_input_id).unwrap_or_else(|| self.app.search.clone())
+        find(self.ui.tree_mut().root_mut(), id).unwrap_or_default()
+    }
+
+    fn sync_compose_from_ui(&mut self) {
+        self.app.compose.to = self.read_input_text(self.compose_to_id);
+        self.app.compose.cc = self.read_input_text(self.compose_cc_id);
+        self.app.compose.subject = self.read_input_text(self.compose_subject_id);
+        self.app.compose.body = self.read_input_text(self.compose_body_id);
     }
 
     fn drain_actions(&mut self) {
@@ -511,13 +690,25 @@ impl SparkShell {
         for action in pending {
             match action {
                 Action::ApplySearch(_) => {
-                    let text = self.read_search_text();
+                    let text = self.read_input_text(self.search_input_id);
                     self.app.apply(Action::ApplySearch(text));
+                }
+                Action::SendCompose => {
+                    self.sync_compose_from_ui();
+                    self.app.apply(Action::SendCompose);
+                }
+                Action::SaveDraft => {
+                    self.sync_compose_from_ui();
+                    self.app.apply(Action::SaveDraft);
+                }
+                Action::CloseCompose => {
+                    self.sync_compose_from_ui();
+                    self.app.apply(Action::CloseCompose);
                 }
                 other => self.app.apply(other),
             }
         }
-        self.ui = Ui::new(build_ui(&self.app, &self.actions, self.search_input_id));
+        self.ui = Ui::new(build_ui(&self.app, &self.actions, self.search_input_id, self.compose_to_id, self.compose_cc_id, self.compose_subject_id, self.compose_body_id));
         self.needs_layout = true;
     }
 }
@@ -618,6 +809,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     show_unread_only: false,
                     search: String::new(),
                     status: format!("Could not load local mail store: {err:#}"),
+                    composing: false,
+                    compose: ComposeState::default(),
                 },
                 Err(open_err) => {
                     eprintln!("Could not open database: {open_err:#}");
@@ -632,3 +825,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     platform.run(&mut shell)?;
     Ok(())
 }
+
+
