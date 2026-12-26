@@ -9,12 +9,14 @@
 
 use etui::platform::{Platform, PlatformApp, PlatformCtx, PlatformError, WindowOptions};
 use etui::prelude::*;
+use etui::widgets::ScrollView;
 use etui_backend_winit::WinitPlatform;
 use sparkpc_mail::accounts::Account;
 use sparkpc_mail::database::{Database, MessageSummary, StoredFolder, StoredMessage};
 use sparkpc_mail::settings::Settings;
 use sparkpc_mail::ui_state::{self, STANDARD_FOLDERS};
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 const NAVY: Color = Color::rgb(43, 58, 103);
@@ -35,10 +37,28 @@ enum Action {
     ToggleRead,
     ToggleStar,
     Delete,
+    SaveAttachment(usize),
+    OpenAttachment(usize),
 }
 
 fn label(text: &str, size: f32, color: Color) -> WidgetNode {
     WidgetNode::new(Label::new(text).with_style(TextStyle::new(size).with_color(color)))
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() { "attachment".to_owned() } else { trimmed.to_owned() }
+}
+
+fn dirs_next_download_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Downloads")
 }
 
 fn action_button(label_text: &str, action: Action, actions: &Rc<RefCell<Vec<Action>>>) -> WidgetNode {
@@ -183,6 +203,39 @@ impl MailApp {
                     self.reload();
                 }
             }
+            Action::SaveAttachment(index) => {
+                if let Some(msg) = &self.selected_message {
+                    if let Some(att) = msg.attachments.get(index) {
+                        let dir = dirs_next_download_dir().join("sparkpc-mail");
+                        if std::fs::create_dir_all(&dir).is_ok() {
+                            let name = sanitize_filename(&att.filename);
+                            let path = dir.join(name);
+                            if std::fs::write(&path, &att.data).is_ok() {
+                                self.status = format!("Saved attachment to {}", path.display());
+                            } else {
+                                self.status = "Could not save attachment.".to_owned();
+                            }
+                        }
+                    }
+                }
+            }
+            Action::OpenAttachment(index) => {
+                if let Some(msg) = &self.selected_message {
+                    if let Some(att) = msg.attachments.get(index) {
+                        let dir = std::env::temp_dir().join("sparkpc-mail-open");
+                        if std::fs::create_dir_all(&dir).is_ok() {
+                            let name = sanitize_filename(&att.filename);
+                            let path = dir.join(&name);
+                            if std::fs::write(&path, &att.data).is_ok() {
+                                let _ = std::process::Command::new("cmd")
+                                    .args(["/C", "start", "", &path.to_string_lossy()])
+                                    .spawn();
+                                self.status = format!("Opened {}", name);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -291,7 +344,8 @@ fn build_ui(app: &MailApp, actions: &Rc<RefCell<Vec<Action>>>) -> WidgetNode {
         }
     }
     let message_list =
-        WidgetNode::new(Panel::new().background(LIST_BG).padding(Edges::all(8.0))).child(list);
+        WidgetNode::new(Panel::new().background(LIST_BG).padding(Edges::all(8.0)))
+            .child(WidgetNode::new(ScrollView::new()).child(list));
 
     let toolbar = WidgetNode::new(Row::new(6.0))
         .child(action_button("Mark read/unread", Action::ToggleRead, actions))
@@ -316,17 +370,19 @@ fn build_ui(app: &MailApp, actions: &Rc<RefCell<Vec<Action>>>) -> WidgetNode {
         col = col.child(label(&body, 13.0, INK));
         if !message.attachments.is_empty() {
             col = col.child(label("ATTACHMENTS", 10.0, MUTED));
-            for attachment in &message.attachments {
-                col = col.child(label(
-                    &format!(
-                        "{} ({}, {})",
-                        attachment.filename,
-                        ui_state::size_label(attachment.data.len()),
-                        attachment.mime
-                    ),
-                    11.0,
-                    MUTED,
-                ));
+            for (index, attachment) in message.attachments.iter().enumerate() {
+                let details = format!(
+                    "{} ({}, {})",
+                    attachment.filename,
+                    ui_state::size_label(attachment.data.len()),
+                    attachment.mime
+                );
+                col = col.child(
+                    WidgetNode::new(Row::new(6.0))
+                        .child(label(&details, 11.0, MUTED))
+                        .child(action_button("Save", Action::SaveAttachment(index), actions))
+                        .child(action_button("Open", Action::OpenAttachment(index), actions)),
+                );
             }
         }
         col
@@ -337,7 +393,8 @@ fn build_ui(app: &MailApp, actions: &Rc<RefCell<Vec<Action>>>) -> WidgetNode {
             .child(label("Select a message to read it.", 12.0, MUTED))
     };
     let reading_pane =
-        WidgetNode::new(Panel::new().background(PANEL).padding(Edges::all(12.0))).child(reading);
+        WidgetNode::new(Panel::new().background(PANEL).padding(Edges::all(12.0)))
+            .child(WidgetNode::new(ScrollView::new()).child(reading));
 
     let body = WidgetNode::new(Row::new(0.0)).child(sidebar).child(
         WidgetNode::new(Column::new(0.0))
