@@ -34,6 +34,8 @@ enum Action {
     SelectAccount(usize),
     ToggleUnreadOnly(bool),
     Refresh,
+    ApplySearch(String),
+    ClearSearch,
     ToggleRead,
     ToggleStar,
     Delete,
@@ -79,6 +81,7 @@ struct MailApp {
     selected_id: Option<i64>,
     selected_message: Option<StoredMessage>,
     show_unread_only: bool,
+    search: String,
     status: String,
 }
 
@@ -97,6 +100,7 @@ impl MailApp {
             selected_id: None,
             selected_message: None,
             show_unread_only: false,
+            search: String::new(),
             status: "Ready".to_owned(),
         };
         app.reload();
@@ -136,11 +140,21 @@ impl MailApp {
     }
 
     fn load_messages(&mut self) {
-        let folder = self.folders.iter().find(|f| f.name == self.selected_folder).cloned();
-        let mut summaries = folder
-            .as_ref()
-            .and_then(|f| self.db.messages(f.id).ok())
-            .unwrap_or_default();
+        let mut summaries = if !self.search.trim().is_empty() {
+            let Some(account) = self.current_account() else {
+                self.summaries.clear();
+                self.selected_id = None;
+                self.selected_message = None;
+                return;
+            };
+            self.db.search(account.id, self.search.trim()).unwrap_or_default()
+        } else {
+            let folder = self.folders.iter().find(|f| f.name == self.selected_folder).cloned();
+            folder
+                .as_ref()
+                .and_then(|f| self.db.messages(f.id).ok())
+                .unwrap_or_default()
+        };
         if self.show_unread_only {
             summaries.retain(|m| !m.seen);
         }
@@ -184,6 +198,22 @@ impl MailApp {
                 self.load_messages();
             }
             Action::Refresh => self.reload(),
+            Action::ApplySearch(text) => {
+                self.search = text;
+                self.selected_id = None;
+                self.load_messages();
+                self.status = if self.search.trim().is_empty() {
+                    "Showing folder messages.".to_owned()
+                } else {
+                    format!("Search results for \"{}\".", self.search.trim())
+                };
+            }
+            Action::ClearSearch => {
+                self.search.clear();
+                self.selected_id = None;
+                self.load_messages();
+                self.status = "Search cleared.".to_owned();
+            }
             Action::ToggleRead => {
                 if let Some(msg) = &self.selected_message {
                     let _ = self.db.set_seen(msg.id, !msg.seen);
@@ -266,7 +296,7 @@ impl MailApp {
     }
 }
 
-fn build_ui(app: &MailApp, actions: &Rc<RefCell<Vec<Action>>>) -> WidgetNode {
+fn build_ui(app: &MailApp, actions: &Rc<RefCell<Vec<Action>>>, search_input_id: WidgetId) -> WidgetNode {
     let account_options: Vec<String> = if app.accounts.is_empty() {
         vec!["No account".to_owned()]
     } else {
@@ -290,12 +320,20 @@ fn build_ui(app: &MailApp, actions: &Rc<RefCell<Vec<Action>>>) -> WidgetNode {
             }),
     );
 
+    let search_input = WidgetNode::with_id(
+        search_input_id,
+        TextInput::with_text(app.search.clone()).placeholder("Search mail..."),
+    );
+
     let header = WidgetNode::new(Panel::new().background(NAVY).padding(Edges::all(10.0))).child(
         WidgetNode::new(Row::new(12.0))
             .child(label("SparkPC Mail", 18.0, Color::rgb(246, 241, 228)))
             .child(label("ETUI port · interactive", 11.0, Color::rgb(214, 205, 184)))
             .child(account_combo)
             .child(unread_only)
+            .child(search_input)
+            .child(action_button("Search", Action::ApplySearch(String::new()), actions))
+            .child(action_button("Clear", Action::ClearSearch, actions))
             .child(action_button("Refresh", Action::Refresh, actions)),
     );
 
@@ -430,12 +468,14 @@ struct SparkShell {
     needs_layout: bool,
     app: MailApp,
     actions: Rc<RefCell<Vec<Action>>>,
+    search_input_id: WidgetId,
 }
 
 impl SparkShell {
     fn new(app: MailApp) -> Self {
         let actions = Rc::new(RefCell::new(Vec::new()));
-        let ui = Ui::new(build_ui(&app, &actions));
+        let search_input_id = WidgetId::next();
+        let ui = Ui::new(build_ui(&app, &actions, search_input_id));
         Self {
             window: None,
             ui,
@@ -444,7 +484,23 @@ impl SparkShell {
             needs_layout: true,
             app,
             actions,
+            search_input_id,
         }
+    }
+
+    fn read_search_text(&mut self) -> String {
+        fn find(node: &mut WidgetNode, id: WidgetId) -> Option<String> {
+            if node.id() == id {
+                return node.ime_context().and_then(|ctx| ctx.surrounding_text.map(|s| s.text));
+            }
+            for child in node.children_mut() {
+                if let Some(text) = find(child, id) {
+                    return Some(text);
+                }
+            }
+            None
+        }
+        find(self.ui.tree_mut().root_mut(), self.search_input_id).unwrap_or_else(|| self.app.search.clone())
     }
 
     fn drain_actions(&mut self) {
@@ -453,9 +509,15 @@ impl SparkShell {
             return;
         }
         for action in pending {
-            self.app.apply(action);
+            match action {
+                Action::ApplySearch(_) => {
+                    let text = self.read_search_text();
+                    self.app.apply(Action::ApplySearch(text));
+                }
+                other => self.app.apply(other),
+            }
         }
-        self.ui = Ui::new(build_ui(&self.app, &self.actions));
+        self.ui = Ui::new(build_ui(&self.app, &self.actions, self.search_input_id));
         self.needs_layout = true;
     }
 }
@@ -491,6 +553,14 @@ impl PlatformApp for SparkShell {
             let mut services = EventServices::with_clipboard(ctx.clipboard());
             self.ui.dispatch(event, &mut services)
         };
+
+        if let Event::Keyboard(key) = event {
+            if key.is_pressed() && matches!(key.key, Key::Named(NamedKey::Enter)) {
+                if self.ui.tree().focused() == Some(self.search_input_id) {
+                    self.actions.borrow_mut().push(Action::ApplySearch(String::new()));
+                }
+            }
+        }
 
         self.drain_actions();
 
@@ -546,6 +616,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     selected_id: None,
                     selected_message: None,
                     show_unread_only: false,
+                    search: String::new(),
                     status: format!("Could not load local mail store: {err:#}"),
                 },
                 Err(open_err) => {
