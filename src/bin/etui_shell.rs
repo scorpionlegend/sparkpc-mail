@@ -535,7 +535,7 @@ fn build_ui(app: &MailApp, actions: &Rc<RefCell<Vec<Action>>>, search_input_id: 
         let to = WidgetNode::with_id(compose_to_id, TextInput::with_text(app.compose.to.clone()).placeholder("To"));
         let cc = WidgetNode::with_id(compose_cc_id, TextInput::with_text(app.compose.cc.clone()).placeholder("Cc"));
         let subject = WidgetNode::with_id(compose_subject_id, TextInput::with_text(app.compose.subject.clone()).placeholder("Subject"));
-        let body = WidgetNode::with_id(compose_body_id, TextInput::with_text(app.compose.body.clone()).placeholder("Write your message..."));
+        let body = WidgetNode::with_id(compose_body_id, TextArea::new().text(app.compose.body.clone()).placeholder("Write your message...").min_lines(8));
         WidgetNode::new(Column::new(8.0))
             .child(label("COMPOSE", 12.0, MUTED))
             .child(WidgetNode::new(Row::new(6.0)).child(label("To:", 12.0, MUTED)).child(to))
@@ -549,7 +549,7 @@ fn build_ui(app: &MailApp, actions: &Rc<RefCell<Vec<Action>>>, search_input_id: 
                     .child(action_button("Save draft", Action::SaveDraft, actions))
                     .child(action_button("Discard", Action::CloseCompose, actions)),
             )
-            .child(label("(Plain-text compose for now; rich ETUI/OpenWrite composer is the next milestone.)", 10.0, MUTED))
+            .child(label("(Plain-text compose; rich ETUI/OpenWrite composer with IME is the next milestone.)", 10.0, MUTED))
     } else if let Some(message) = &app.selected_message {
         let mut col = WidgetNode::new(Column::new(6.0))
             .child(toolbar)
@@ -661,18 +661,32 @@ impl SparkShell {
     }
 
     fn read_input_text(&mut self, id: WidgetId) -> String {
-        fn find(node: &mut WidgetNode, id: WidgetId) -> Option<String> {
+        fn find_ime(node: &mut WidgetNode, id: WidgetId) -> Option<String> {
             if node.id() == id {
                 return node.ime_context().and_then(|ctx| ctx.surrounding_text.map(|s| s.text));
             }
             for child in node.children_mut() {
-                if let Some(text) = find(child, id) {
+                if let Some(text) = find_ime(child, id) {
                     return Some(text);
                 }
             }
             None
         }
-        find(self.ui.tree_mut().root_mut(), id).unwrap_or_default()
+        if let Some(text) = find_ime(self.ui.tree_mut().root_mut(), id) {
+            return text;
+        }
+        fn find_access(node: &etui::core::accessibility::AccessNode, id: WidgetId) -> Option<String> {
+            if node.id == id {
+                return node.value.clone();
+            }
+            for child in &node.children {
+                if let Some(text) = find_access(child, id) {
+                    return Some(text);
+                }
+            }
+            None
+        }
+        find_access(&self.ui.tree().accessibility_tree(), id).unwrap_or_default()
     }
 
     fn sync_compose_from_ui(&mut self) {
@@ -687,28 +701,23 @@ impl SparkShell {
         if pending.is_empty() {
             return;
         }
+        let focused = self.ui.tree().focused();
+        if self.app.composing {
+            self.sync_compose_from_ui();
+        }
         for action in pending {
             match action {
                 Action::ApplySearch(_) => {
                     let text = self.read_input_text(self.search_input_id);
                     self.app.apply(Action::ApplySearch(text));
                 }
-                Action::SendCompose => {
-                    self.sync_compose_from_ui();
-                    self.app.apply(Action::SendCompose);
-                }
-                Action::SaveDraft => {
-                    self.sync_compose_from_ui();
-                    self.app.apply(Action::SaveDraft);
-                }
-                Action::CloseCompose => {
-                    self.sync_compose_from_ui();
-                    self.app.apply(Action::CloseCompose);
-                }
                 other => self.app.apply(other),
             }
         }
         self.ui = Ui::new(build_ui(&self.app, &self.actions, self.search_input_id, self.compose_to_id, self.compose_cc_id, self.compose_subject_id, self.compose_body_id));
+        if let Some(id) = focused {
+            self.ui.tree_mut().set_focus(Some(id));
+        }
         self.needs_layout = true;
     }
 }
@@ -825,5 +834,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     platform.run(&mut shell)?;
     Ok(())
 }
+
 
 
