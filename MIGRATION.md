@@ -18,8 +18,8 @@ ETUI is published on crates.io (`https://crates.io/crates/etui`, repo
 `https://github.com/scorpionlegend/etui`).
 
 ```toml
-etui = "0.1.0"
-etui-backend-winit = "0.1.0"
+etui = "0.1.1"
+etui-backend-winit = "0.1.1"
 ```
 
 Advance the version deliberately as ETUI milestones land, then re-run the
@@ -109,5 +109,6 @@ bundles document, selection and history and exposes composition.
 - IME testing is possible without a real IME by injecting `Event::Ime(...)`
   through `tree.dispatch(...)`.
 - Keep the Slint app runnable until the ETUI port passes the checklist.
+
 
 

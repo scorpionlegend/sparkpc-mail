@@ -1356,9 +1356,9 @@ checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 
 [[package]]
 name = "etui"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba729c12191ead8f4018dda20e88525a5e2fa04f81226313ae7d933b50c8584a"
+checksum = "631224dcdc6ce3f86f2476c9c7ab0e0f924a367c112180c653de644bdc0ee60b"
 dependencies = [
  "etui-core",
  "etui-platform",
@@ -1368,9 +1368,9 @@ dependencies = [
 
 [[package]]
 name = "etui-backend-winit"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a34a381c70378af0eef9a101efeff9a9ecc45b5ca497158dd9dabf9f60eaa97a"
+checksum = "62cfb6b0aea35a9d9ec77d633355960907ca9639c6df7565256b076052eb3fae"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -1386,15 +1386,15 @@ dependencies = [
 
 [[package]]
 name = "etui-core"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "874d7a0808ef578f8ce6abf3305825879de3338b22453a743e6b19d5c9adeab7"
+checksum = "6dff53b890bbea24163f16046bf38762027e11735d962e14d3e5a27322da8877"
 
 [[package]]
 name = "etui-platform"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ccca12f8417b4ab035d5a8b60cd5e1ee5e1576afb2621575927fba755bf8c7dc"
+checksum = "23d788cdf53f3dc0cae3b9e4e1d4247174da9194df362ea40c65223f5a064f6f"
 dependencies = [
  "etui-core",
  "etui-render",
@@ -1402,18 +1402,18 @@ dependencies = [
 
 [[package]]
 name = "etui-render"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "254e492cf2f68780331d49f739fe6360843222e9e8259c08d780ecf15f718874"
+checksum = "92b5fc31721cf23df25aa9cdc9217fd34ee9151abc7ec160a16933be5857e54f"
 dependencies = [
  "etui-core",
 ]
 
 [[package]]
 name = "etui-widgets"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c9a9966ecd9c95982798d9a400f64fadb956f25568b13dc183ba2b7c2dcf250"
+checksum = "743b7af25c35ee841cd238e1e33c5c10b7637832fce3785ffa6a34448f7f4027"
 dependencies = [
  "etui-core",
  "etui-render",
