@@ -2,12 +2,12 @@
 //!
 //! Slint has no inline rich-text input, so the composer is an OpenWrite
 //! canvas: the document is laid out by OpenWrite, rendered as positioned
-//! text runs in Slint, and driven by OpenWrite's keyboard command layer
-//! (typing, deletion, navigation, selection, undo/redo).
+//! text runs, and driven by OpenWrite's keyboard/IME composition layer.
 
 use openwrite::{
-    CharacterFormat, CharacterFormatChange, Color, Document, DocumentLayout, History,
-    KeyboardCommand, LayoutOptions, Movement, Position, Rect, Selection, TextShaper,
+    CharacterFormat, CharacterFormatChange, Color, Document, DocumentLayout, Editor, History,
+    KeyboardCommand, KeyboardResult, LayoutOptions, Movement, Position, Rect, Selection,
+    TextShaper,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,9 +29,7 @@ impl Format {
 }
 
 pub struct Composer {
-    document: Document,
-    selection: Selection,
-    history: History,
+    editor: Editor,
     /// Format applied to newly typed text (toggled with a collapsed caret).
     typing: CharacterFormat,
     shaper: TextShaper,
@@ -39,8 +37,8 @@ pub struct Composer {
     layout_width_pt: f32,
 }
 
-/// One positioned text run from the OpenWrite layout, ready for the Slint
-/// canvas. Coordinates are in typographic points.
+/// One positioned text run from the OpenWrite layout, ready for rendering.
+/// Coordinates are in typographic points.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayoutItem {
     pub x: f32,
@@ -64,9 +62,7 @@ impl Default for Composer {
 impl Composer {
     pub fn new() -> Self {
         Self {
-            document: Document::new(),
-            selection: Selection::caret(Position::START),
-            history: History::new(),
+            editor: Editor::new(Document::new()),
             typing: CharacterFormat::default(),
             shaper: TextShaper::with_system_fonts(),
             layout: None,
@@ -75,22 +71,22 @@ impl Composer {
     }
 
     pub fn text(&self) -> String {
-        self.document.plain_text()
+        self.editor.document().plain_text()
     }
 
     pub fn html(&self) -> String {
-        openwrite::to_html_fragment(&self.document).unwrap_or_default()
+        openwrite::to_html_fragment(self.editor.document()).unwrap_or_default()
     }
 
     pub fn selection(&self) -> Selection {
-        self.selection
+        self.editor.selection()
     }
 
     /// Replace the document text (used for imports and tests), keeping the
     /// change minimal so formatting survives.
     pub fn set_text(&mut self, text: &str) -> openwrite::Result<()> {
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-        let old = self.document.plain_text();
+        let old = self.editor.document().plain_text();
         if old == normalized {
             return Ok(());
         }
@@ -126,41 +122,43 @@ impl Composer {
         let old_end = old.len() - suffix;
         let new_end = normalized.len() - suffix;
 
+        // Rebuild via a fresh editor document edit to preserve editor invariants.
+        let mut document = self.editor.document().clone();
+        let selection = self.editor.selection();
+        let history = History::new();
+
         if old_end > prefix {
-            let start = self.position_at(prefix);
-            let end = self.position_at(old_end);
-            self.document.delete_range(start, end)?;
+            let start = document.position_at_offset(prefix);
+            let end = document.position_at_offset(old_end);
+            document.delete_range(start, end)?;
         }
         if new_end > prefix {
-            let at = self.position_at(prefix);
-            self.insert_multiline(at, &normalized[prefix..new_end])?;
+            let at = document.position_at_offset(prefix);
+            let mut pos = at;
+            let mut parts = normalized[prefix..new_end].split('\n');
+            if let Some(first) = parts.next() {
+                if !first.is_empty() {
+                    pos = document.insert_text(pos, first, self.typing.clone())?;
+                }
+            }
+            for part in parts {
+                pos = document.insert_paragraph_break(pos)?;
+                if !part.is_empty() {
+                    pos = document.insert_text(pos, part, self.typing.clone())?;
+                }
+            }
+            let _ = pos;
         }
-        self.selection = self.selection.clamp_to(&self.document);
+
+        let selection = selection.clamp_to(&document);
+        self.editor = Editor::from_parts(document, selection, history);
         self.layout = None;
         Ok(())
     }
 
-    fn insert_multiline(&mut self, position: Position, text: &str) -> openwrite::Result<Position> {
-        let format = self.typing.clone();
-        let mut position = position;
-        let mut parts = text.split('\n');
-        if let Some(first) = parts.next() {
-            if !first.is_empty() {
-                position = self.document.insert_text(position, first, format.clone())?;
-            }
-        }
-        for part in parts {
-            position = self.document.insert_paragraph_break(position)?;
-            if !part.is_empty() {
-                position = self.document.insert_text(position, part, format.clone())?;
-            }
-        }
-        Ok(position)
-    }
-
     /// Map a flat byte offset in the plain text to an OpenWrite position.
     pub fn position_at(&self, flat: usize) -> Position {
-        self.document.position_at_offset(flat)
+        self.editor.document().position_at_offset(flat)
     }
 
     /// Apply a keyboard command. `kind` is one of `text`, `backspace`,
@@ -211,26 +209,19 @@ impl Composer {
             }
         };
 
-        let result = self
-            .history
-            .apply_keyboard(&mut self.document, self.selection, command)?;
-        self.selection = result.selection();
+        let _result: KeyboardResult = self.editor.apply_keyboard(command)?;
         self.layout = None;
         Ok(())
     }
 
     fn undo(&mut self) -> openwrite::Result<()> {
-        if let Some(selection) = self.history.undo(&mut self.document)? {
-            self.selection = selection;
-        }
+        let _ = self.editor.undo()?;
         self.layout = None;
         Ok(())
     }
 
     fn redo(&mut self) -> openwrite::Result<()> {
-        if let Some(selection) = self.history.redo(&mut self.document)? {
-            self.selection = selection;
-        }
+        let _ = self.editor.redo()?;
         self.layout = None;
         Ok(())
     }
@@ -243,8 +234,9 @@ impl Composer {
         let start = selection.start();
         let end = selection.end();
         let mut any = false;
+        let document = self.editor.document();
         for index in start.block()..=end.block() {
-            let Ok(paragraph) = self.document.paragraph(index) else {
+            let Ok(paragraph) = document.paragraph(index) else {
                 continue;
             };
             let mut offset = 0usize;
@@ -257,11 +249,7 @@ impl Composer {
                 let run_end = offset + len;
                 offset = run_end;
                 let sel_start = if index == start.block() { start.offset() } else { 0 };
-                let sel_end = if index == end.block() {
-                    end.offset()
-                } else {
-                    usize::MAX
-                };
+                let sel_end = if index == end.block() { end.offset() } else { usize::MAX };
                 if len > 0 && run_start < sel_end && run_end > sel_start {
                     any = true;
                     if !check(run.format()) {
@@ -280,7 +268,7 @@ impl Composer {
             return Ok(());
         };
 
-        if self.selection.is_collapsed() {
+        if self.editor.selection().is_collapsed() {
             match format {
                 Format::Bold => self.typing.bold = !self.typing.bold,
                 Format::Italic => self.typing.italic = !self.typing.italic,
@@ -289,18 +277,15 @@ impl Composer {
             return Ok(());
         }
 
+        let selection = self.editor.selection();
         let change = match format {
-            Format::Bold => CharacterFormatChange::Bold(!self.all_formatted(self.selection, |f| f.bold)),
-            Format::Italic => {
-                CharacterFormatChange::Italic(!self.all_formatted(self.selection, |f| f.italic))
-            }
-            Format::Underline => {
-                CharacterFormatChange::Underline(!self.all_formatted(self.selection, |f| f.underline))
-            }
+            Format::Bold => CharacterFormatChange::Bold(!self.all_formatted(selection, |f| f.bold)),
+            Format::Italic => CharacterFormatChange::Italic(!self.all_formatted(selection, |f| f.italic)),
+            Format::Underline => CharacterFormatChange::Underline(!self.all_formatted(selection, |f| f.underline)),
         };
-        let result = self.document.apply_character_format(self.selection, change);
+        let result = self.editor.format(change);
         self.layout = None;
-        result
+        result.map(|_| ())
     }
 
     /// Lay the document out at `width_pt` and return positioned text runs.
@@ -308,7 +293,9 @@ impl Composer {
         let width = width_pt.max(1.0);
         if self.layout.is_none() || (self.layout_width_pt - width).abs() > 0.5 {
             let options = LayoutOptions::new(width);
-            match self.document.layout(&self.shaper, &options) {
+            let composed = self.editor.composed_document().ok().flatten();
+            let doc = composed.as_ref().unwrap_or_else(|| self.editor.document());
+            match doc.layout(&self.shaper, &options) {
                 Ok(layout) => {
                     self.layout = Some(layout);
                     self.layout_width_pt = width;
@@ -320,10 +307,12 @@ impl Composer {
         let Some(layout) = &self.layout else {
             return Vec::new();
         };
+        let composed = self.editor.composed_document().ok().flatten();
+        let doc = composed.as_ref().unwrap_or_else(|| self.editor.document());
 
         let mut items = Vec::new();
         for block in layout.blocks() {
-            let Ok(paragraph) = self.document.paragraph(block.block_index) else {
+            let Ok(paragraph) = doc.paragraph(block.block_index) else {
                 continue;
             };
             let paragraph_text = paragraph.text();
@@ -364,44 +353,45 @@ impl Composer {
 
     /// Caret rectangle from the latest layout, if any.
     pub fn caret_rect(&self) -> Option<Rect> {
-        self.layout.as_ref()?.caret_rect(self.selection.focus())
+        let focus = self.editor.composition_caret().map(|s| s.focus()).unwrap_or_else(|| self.editor.selection().focus());
+        self.layout.as_ref()?.caret_rect(focus)
     }
 
     /// Selection highlight rectangles from the latest layout.
     pub fn selection_rects(&self) -> Vec<Rect> {
         self.layout
             .as_ref()
-            .map(|layout| layout.selection_rects(self.selection))
+            .map(|layout| layout.selection_rects(self.editor.selection()))
             .unwrap_or_default()
     }
 
-    /// Map a point in the laid-out document (points) to a document position
-    /// using OpenWrite's bidi-aware hit testing.
+    /// Map a point in the laid-out document (points) to a document position.
     pub fn position_at_point(&self, x: f32, y: f32) -> Option<Position> {
         self.layout.as_ref()?.position_at(x, y)
     }
 
     pub fn set_caret(&mut self, position: Position) {
-        self.selection = Selection::caret(position);
+        let _ = self.editor.set_selection(Selection::caret(position));
     }
 
     pub fn extend_to(&mut self, position: Position) {
-        self.selection = Selection::new(self.selection.anchor(), position);
+        let _ = self.editor.set_selection(Selection::new(self.editor.selection().anchor(), position));
     }
 
     /// Flat byte offset of a document position in the plain text.
     pub fn flat_offset(&self, position: Position) -> usize {
-        self.document.offset_of(position)
+        self.editor.document().offset_of(position)
     }
 
     /// Plain text covered by the current selection.
     pub fn selected_text(&self) -> String {
-        if self.selection.is_collapsed() {
+        let selection = self.editor.selection();
+        if selection.is_collapsed() {
             return String::new();
         }
-        let text = self.document.plain_text();
-        let mut start = self.flat_offset(self.selection.start()).min(text.len());
-        let mut end = self.flat_offset(self.selection.end()).min(text.len());
+        let text = self.editor.document().plain_text();
+        let mut start = self.flat_offset(selection.start()).min(text.len());
+        let mut end = self.flat_offset(selection.end()).min(text.len());
         while start > 0 && !text.is_char_boundary(start) {
             start -= 1;
         }
@@ -419,17 +409,43 @@ impl Composer {
         if text.is_empty() {
             return Ok(());
         }
-        let content = openwrite::ClipboardContent::from_plain_text(text)?;
-        let result = self.history.apply_keyboard(
-            &mut self.document,
-            self.selection,
-            KeyboardCommand::Paste(content),
-        )?;
-        self.selection = result.selection();
+        let _ = self.editor.paste_plain_text(text)?;
+        self.layout = None;
+        Ok(())
+    }
+
+    // --- Composition (IME) ---
+
+    pub fn is_composing(&self) -> bool {
+        self.editor.is_composing()
+    }
+
+    pub fn start_composition(&mut self) -> openwrite::Result<()> {
+        let selection = self.editor.selection();
+        let _ = self.editor.start_composition(selection)?;
+        self.layout = None;
+        Ok(())
+    }
+
+    pub fn set_composition_text(&mut self, text: &str, cursor: Option<usize>) -> openwrite::Result<()> {
+        let _ = self.editor.set_composition_text(text, cursor)?;
+        self.layout = None;
+        Ok(())
+    }
+
+    pub fn commit_composition(&mut self) -> openwrite::Result<()> {
+        let _ = self.editor.commit_composition()?;
+        self.layout = None;
+        Ok(())
+    }
+
+    pub fn cancel_composition(&mut self) -> openwrite::Result<()> {
+        let _ = self.editor.cancel_composition()?;
         self.layout = None;
         Ok(())
     }
 }
+
 
 #[cfg(test)]
 mod tests {

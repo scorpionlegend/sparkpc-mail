@@ -493,6 +493,224 @@ impl MailApp {
     }
 }
 
+struct ComposerWidget {
+    composer: sparkpc_mail::composer::Composer,
+    caret_rect: Rect,
+    origin: Point,
+    last_width: f32,
+}
+
+impl ComposerWidget {
+    fn new() -> Self {
+        Self {
+            composer: sparkpc_mail::composer::Composer::new(),
+            caret_rect: Rect::ZERO,
+            origin: Point::ZERO,
+            last_width: 0.0,
+        }
+    }
+
+    fn layout_items(&mut self, width: f32) -> Vec<sparkpc_mail::composer::LayoutItem> {
+        self.last_width = width.max(1.0);
+        self.composer.layout_items(self.last_width)
+    }
+
+    fn update_caret_rect(&mut self) {
+        if let Some(r) = self.composer.caret_rect() {
+            self.caret_rect = Rect::new(self.origin.x + r.x, self.origin.y + r.y, 1.0, r.height.max(14.0));
+        } else {
+            self.caret_rect = Rect::new(self.origin.x, self.origin.y, 1.0, 16.0);
+        }
+    }
+
+    fn handle_named_key(&mut self, key: &KeyEvent) -> InputResult {
+        let ctrl = key.modifiers.control();
+        let shift = key.modifiers.shift();
+        let kind = match &key.key {
+            Key::Named(NamedKey::Backspace) => "backspace",
+            Key::Named(NamedKey::Delete) => "delete",
+            Key::Named(NamedKey::Enter) => "enter",
+            Key::Named(NamedKey::ArrowLeft) => "left",
+            Key::Named(NamedKey::ArrowRight) => "right",
+            Key::Named(NamedKey::ArrowUp) => "up",
+            Key::Named(NamedKey::ArrowDown) => "down",
+            Key::Named(NamedKey::Home) => "home",
+            Key::Named(NamedKey::End) => "end",
+            Key::Character(c) if ctrl && c.eq_ignore_ascii_case("a") => "select-all",
+            Key::Character(c) if ctrl && c.eq_ignore_ascii_case("z") => "undo",
+            Key::Character(c) if ctrl && c.eq_ignore_ascii_case("y") => "redo",
+            _ => return InputResult::IGNORED,
+        };
+        match self.composer.handle_key(kind, "", ctrl, shift) {
+            Ok(()) => { InputResult::IME_UPDATED }
+            Err(_) => InputResult::IGNORED,
+        }
+    }
+}
+
+impl etui::core::text_input::TextInputClient for ComposerWidget {
+    fn ime_context(&self) -> ImeContext {
+        ImeContext {
+            allowed: true,
+            cursor_area: self.caret_rect,
+            surrounding_text: Some(SurroundingText::new(self.composer.text(), {
+                let s = self.composer.selection();
+                let start = self.composer.flat_offset(s.start());
+                let end = self.composer.flat_offset(s.end());
+                start..end
+            })),
+            kind: TextInputKind::Text,
+        }
+    }
+
+    fn ime_event(&mut self, event: ImeEvent) -> InputResult {
+        let result = match event {
+            ImeEvent::Enabled => { InputResult::HANDLED.with_ime_update() }
+            ImeEvent::Preedit { text, cursor } => {
+                if !self.composer.is_composing() {
+                    let _ = self.composer.start_composition();
+                }
+                let c = cursor.as_ref().map(|r| r.start);
+                let _ = self.composer.set_composition_text(&text, c);
+                InputResult::IME_UPDATED
+            }
+            ImeEvent::Commit(text) => {
+                if self.composer.is_composing() {
+                    let _ = self.composer.set_composition_text(&text, None);
+                    let _ = self.composer.commit_composition();
+                } else {
+                    let _ = self.composer.handle_key("text", &text, false, false);
+                }
+                InputResult::IME_UPDATED
+            }
+            ImeEvent::Cancel => {
+                if self.composer.is_composing() { let _ = self.composer.cancel_composition(); }
+                InputResult::IME_UPDATED
+            }
+            ImeEvent::Disabled => {
+                if self.composer.is_composing() { let _ = self.composer.cancel_composition(); }
+                InputResult::HANDLED
+            }
+            _ => InputResult::IGNORED,
+        };
+        result
+    }
+
+    fn key_event(&mut self, event: &KeyEvent) -> InputResult {
+        if !event.is_pressed() { return InputResult::IGNORED; }
+        let named = self.handle_named_key(event);
+        if named.handled { return named; }
+        if event.modifiers.control() || event.modifiers.alt() { return InputResult::IGNORED; }
+        if let Some(text) = &event.text {
+            if !text.is_empty() {
+                let _ = self.composer.handle_key("text", text, false, false);
+                return InputResult::IME_UPDATED;
+            }
+        }
+        if let Key::Character(text) = &event.key {
+            if !text.is_empty() {
+                let _ = self.composer.handle_key("text", text, false, false);
+                return InputResult::IME_UPDATED;
+            }
+        }
+        InputResult::IGNORED
+    }
+
+    fn caret_rect(&self) -> Option<Rect> {
+        Some(self.caret_rect)
+    }
+
+    fn text_event(&mut self, text: &str) -> InputResult {
+        if text.is_empty() { return InputResult::IGNORED; }
+        let _ = self.composer.handle_key("text", text, false, false);
+        InputResult::IME_UPDATED
+    }
+
+    fn focus_changed(&mut self, focused: bool) {
+        if !focused && self.composer.is_composing() {
+            let _ = self.composer.cancel_composition();
+        }
+    }
+}
+fn event_result(input: InputResult) -> EventResult {
+    if input.handled {
+        EventResult {
+            handled: true,
+            stop_propagation: false,
+            redraw: input.redraw,
+            ime_update: input.ime_update,
+        }
+    } else {
+        EventResult::IGNORED
+    }
+}
+
+impl Widget for ComposerWidget {
+    fn measure(&mut self, _ctx: &mut MeasureCtx<'_>, _children: &mut [WidgetNode], constraints: Constraints) -> Size {
+        let width = constraints.max.width.max(200.0);
+        let items = self.layout_items(width - 16.0);
+        let height = items.iter().map(|i| i.y + i.height).fold(120.0_f32, f32::max) + 16.0;
+        constraints.constrain(Size::new(width, height.max(140.0)))
+    }
+
+    fn layout(&mut self, _ctx: &mut LayoutCtx<'_>, _children: &mut [WidgetNode], rect: Rect) {
+        self.origin = Point::new(rect.x + 8.0, rect.y + 8.0);
+        let _ = self.layout_items((rect.width - 16.0).max(1.0));
+        self.update_caret_rect();
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx<'_>, _children: &[WidgetNode]) {
+        let rect = ctx.rect;
+        let shape = Path::rounded_rect(rect, ctx.theme.radius);
+        ctx.painter.fill_path(&shape, ctx.theme.surface);
+        ctx.painter.stroke_path(&shape, 1.0, ctx.theme.border);
+        ctx.painter.push_clip(rect.inset(Edges::all(4.0)));
+
+        self.origin = Point::new(rect.x + 8.0, rect.y + 8.0);
+        let items = self.layout_items((rect.width - 16.0).max(1.0));
+        for item in &items {
+            let mut style = ctx.theme.text_style();
+            style.size = item.size_pt;
+            if item.bold { style = style.with_weight(700); }
+            if item.italic { style = style.with_italic(true); }
+            style = style.with_color(Color::rgb(item.color.red, item.color.green, item.color.blue));
+            let shaped = ctx.text.shape(&item.text, &style, None);
+            for run in shaped.runs() {
+                ctx.painter.draw_text(Point::new(self.origin.x + item.x, self.origin.y + item.y), run);
+            }
+        }
+        self.update_caret_rect();
+        if self.caret_rect.width > 0.0 {
+            ctx.painter.fill_rect(self.caret_rect, ctx.theme.text);
+        }
+        ctx.painter.pop_clip();
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx<'_>, _children: &mut [WidgetNode], event: &Event) -> EventResult {
+        match event {
+            Event::Keyboard(key) if key.is_pressed() => event_result(self.key_event(key)),
+            Event::Ime(ev) => event_result(self.ime_event(ev.clone())),
+            Event::Text(text) => event_result(self.text_event(text)),
+            Event::Pointer(pointer) if pointer.kind == PointerKind::Down && pointer.button == Some(PointerButton::Primary) => {
+                let target = ctx.target;
+                ctx.request_focus(target);
+                let x = pointer.position.x - self.origin.x;
+                let y = pointer.position.y - self.origin.y;
+                if let Some(pos) = self.composer.position_at_point(x, y) {
+                    self.composer.set_caret(pos);
+                    self.update_caret_rect();
+                }
+                ctx.request_redraw();
+                EventResult::HANDLED
+            }
+            _ => EventResult::IGNORED,
+        }
+    }
+
+    fn focusable(&self) -> bool { true }
+    fn text_input(&mut self) -> Option<&mut dyn etui::core::text_input::TextInputClient> { Some(self) }
+    fn focus_changed(&mut self, focused: bool) { etui::core::text_input::TextInputClient::focus_changed(self, focused); }
+}
 fn build_ui(app: &MailApp, actions: &Rc<RefCell<Vec<Action>>>, search_input_id: WidgetId, compose_to_id: WidgetId, compose_cc_id: WidgetId, compose_subject_id: WidgetId, compose_body_id: WidgetId) -> WidgetNode {
     let account_options: Vec<String> = if app.accounts.is_empty() {
         vec!["No account".to_owned()]
@@ -594,13 +812,15 @@ fn build_ui(app: &MailApp, actions: &Rc<RefCell<Vec<Action>>>, search_input_id: 
         let to = WidgetNode::with_id(compose_to_id, TextInput::with_text(app.compose.to.clone()).placeholder("To"));
         let cc = WidgetNode::with_id(compose_cc_id, TextInput::with_text(app.compose.cc.clone()).placeholder("Cc"));
         let subject = WidgetNode::with_id(compose_subject_id, TextInput::with_text(app.compose.subject.clone()).placeholder("Subject"));
-        let body = WidgetNode::with_id(compose_body_id, TextArea::new().text(app.compose.body.clone()).placeholder("Write your message...").min_lines(8));
+        let mut body_widget = ComposerWidget::new();
+        let _ = body_widget.composer.set_text(&app.compose.body);
+        let body = WidgetNode::with_id(compose_body_id, body_widget);
         let mut col = WidgetNode::new(Column::new(8.0))
             .child(label("COMPOSE", 12.0, MUTED))
             .child(WidgetNode::new(Row::new(6.0)).child(label("To:", 12.0, MUTED)).child(to))
             .child(WidgetNode::new(Row::new(6.0)).child(label("Cc:", 12.0, MUTED)).child(cc))
             .child(WidgetNode::new(Row::new(6.0)).child(label("Subject:", 12.0, MUTED)).child(subject))
-            .child(label("Message", 12.0, MUTED))
+            .child(label("Message (rich editor, IME-enabled)", 12.0, MUTED))
             .child(body)
             .child(
                 WidgetNode::new(Row::new(8.0))
@@ -908,6 +1128,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     platform.run(&mut shell)?;
     Ok(())
 }
+
+
+
+
+
+
+
 
 
 
