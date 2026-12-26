@@ -1,4 +1,4 @@
-//! Application state and the bridge between the Rust backend and the
+﻿//! Application state and the bridge between the Rust backend and the
 //! Slint UI.
 //!
 //! Phase 2 replaces the in-memory demo mailbox with the SQLite store and
@@ -14,6 +14,7 @@ use crate::mail;
 use crate::oauth;
 use crate::security;
 use crate::settings::Settings;
+use crate::ui_state::{self, glyph_for, size_label, STANDARD_FOLDERS};
 use anyhow::{anyhow, Result};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
@@ -25,22 +26,12 @@ use std::time::Duration;
 
 slint::include_modules!();
 
-/// Folder rows shown before any account exists.
-const STANDARD_FOLDERS: [(&str, &str); 5] = [
-    ("Inbox", "✉"),
-    ("Drafts", "✎"),
-    ("Sent", "→"),
-    ("Junk", "⚠"),
-    ("Trash", "✕"),
-];
-
-/// A local change queued for the IMAP worker.
 struct ChangeMsg {
     account_id: i64,
     change: mail::push::ServerChange,
 }
 
-struct AppState {
+pub struct AppState {
     db: Database,
     settings: Settings,
     accounts: Vec<Account>,
@@ -56,18 +47,6 @@ struct AppState {
     /// Account id + stop flag of the running IDLE watcher.
     idle_stop: Option<(i64, Arc<AtomicBool>)>,
     composer: composer::Composer,
-}
-
-fn glyph_for(kind: &str) -> &'static str {
-    match kind {
-        "inbox" => "✉",
-        "drafts" => "✎",
-        "sent" => "→",
-        "junk" => "⚠",
-        "trash" => "✕",
-        "archive" => "▣",
-        _ => "▤",
-    }
 }
 
 fn current_account(state: &AppState) -> Option<&Account> {
@@ -167,20 +146,6 @@ fn reload_contacts(ui: &MainWindow, state: &AppState) {
 // Attachments
 // ---------------------------------------------------------------------------
 
-fn size_label(bytes: usize) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = KB * 1024.0;
-    let bytes_f = bytes as f64;
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes_f < MB {
-        format!("{:.1} KB", bytes_f / KB)
-    } else {
-        format!("{:.1} MB", bytes_f / MB)
-    }
-}
-
-/// Strip directory components and characters that are invalid in file names.
 fn safe_file_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("attachment");
     let cleaned: String = base
@@ -234,7 +199,7 @@ fn attachment_entries(
         .iter()
         .map(|attachment| AttachmentEntry {
             name: attachment.filename.as_str().into(),
-            detail: format!("{} · {}", attachment.mime, size_label(attachment.data.len())).into(),
+            detail: format!("{} Â· {}", attachment.mime, size_label(attachment.data.len())).into(),
         })
         .collect()
 }
@@ -350,7 +315,7 @@ fn load_messages(ui: &MainWindow, state: &mut AppState) {
     ui.set_messages(ModelRc::new(VecModel::from(messages)));
     ui.set_list_subtitle(
         format!(
-            "{} message{} · {} unread",
+            "{} message{} Â· {} unread",
             total,
             if total == 1 { "" } else { "s" },
             unread
@@ -396,6 +361,91 @@ fn full_message_to_ui(message: &StoredMessage) -> MailMessage {
     }
 }
 
+/// Build a Slint-free snapshot of the main window state for the ETUI port.
+pub fn snapshot(state: &AppState) -> ui_state::MainViewState {
+    let accounts: Vec<ui_state::AccountChoice> = state
+        .accounts
+        .iter()
+        .map(ui_state::AccountChoice::from_account)
+        .collect();
+
+    let folders: Vec<ui_state::FolderRow> = if current_account(state).is_some() {
+        state
+            .folders
+            .iter()
+            .map(|folder| {
+                let (total, unread) = state.db.folder_counts(folder.id).unwrap_or((0, 0));
+                ui_state::FolderRow::from_folder(folder, total as i64, unread as i64)
+            })
+            .collect()
+    } else {
+        STANDARD_FOLDERS
+            .iter()
+            .map(|(name, glyph)| ui_state::FolderRow::standard(name, glyph))
+            .collect()
+    };
+
+    let messages: Vec<ui_state::MessageRow> = state
+        .summaries
+        .iter()
+        .map(ui_state::MessageRow::from_summary)
+        .collect();
+
+    let selected_index = state
+        .selected_id
+        .and_then(|id| state.summaries.iter().position(|m| m.id == id))
+        .map(|i| i as i32)
+        .unwrap_or(-1);
+
+    let message = state
+        .selected_id
+        .and_then(|id| state.db.message(id).ok().flatten())
+        .map(|m| ui_state::MessageView::from_message(&m));
+
+    let total = messages.len();
+    let unread = messages.iter().filter(|m| m.unread).count();
+    let list_subtitle = if current_account(state).is_none() {
+        "Add an account to get started".to_owned()
+    } else {
+        format!(
+            "{} message{} · {} unread",
+            total,
+            if total == 1 { "" } else { "s" },
+            unread
+        )
+    };
+
+    let status = if let Some(account) = current_account(state) {
+        if state.online {
+            format!("Connected as {} · Local store active", account.email)
+        } else {
+            format!("Offline · working from local store ({})", account.email)
+        }
+    } else {
+        "No account connected yet.".to_owned()
+    };
+
+    ui_state::MainViewState {
+        accounts,
+        selected_account: state.account_index,
+        folders,
+        selected_folder: state
+            .folder
+            .as_ref()
+            .map(|f| f.name.clone())
+            .unwrap_or_else(|| "Inbox".to_owned()),
+        messages,
+        selected_message: state.selected_id,
+        selected_index,
+        message,
+        search: state.search.clone(),
+        status,
+        list_subtitle,
+        online: state.online,
+        has_selection: state.selected_id.is_some(),
+    }
+}
+
 fn refresh(ui: &MainWindow, state: &mut AppState) {
     reload_accounts(ui, state);
     load_folder_list(ui, state);
@@ -410,7 +460,7 @@ fn update_status(ui: &MainWindow, state: &AppState) {
             Some(folder) => {
                 let (total, unread) = state.db.folder_counts(folder.id).unwrap_or((0, 0));
                 format!(
-                    "{} · {} message{} · {} unread · {}",
+                    "{} Â· {} message{} Â· {} unread Â· {}",
                     folder.name,
                     total,
                     if total == 1 { "" } else { "s" },
@@ -418,7 +468,7 @@ fn update_status(ui: &MainWindow, state: &AppState) {
                     account.email
                 )
             }
-            None => format!("{} · no folder selected", account.email),
+            None => format!("{} Â· no folder selected", account.email),
         }
     } else {
         "No account configured. Open Settings to add one.".to_string()
@@ -580,7 +630,7 @@ fn start_idle_watcher(ui: &MainWindow, state: &mut AppState) {
                         })();
                         let status = match outcome {
                             Ok(report) => format!(
-                                "New mail · {} new message{}",
+                                "New mail Â· {} new message{}",
                                 report.new_messages,
                                 if report.new_messages == 1 { "" } else { "s" }
                             ),
@@ -1011,7 +1061,7 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
                 set_status(&ui, "Add an account first (Settings).");
                 return;
             };
-            set_status(&ui, format!("Syncing {}…", account.email));
+            set_status(&ui, format!("Syncing {}â€¦", account.email));
             let db_path = Database::default_path();
             let weak = weak.clone();
             std::thread::spawn(move || {
@@ -1022,13 +1072,13 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
                 let status = match outcome {
                     Ok(report) => {
                         let mut text = format!(
-                            "Synced {} folders · {} new message{}",
+                            "Synced {} folders Â· {} new message{}",
                             report.folders,
                             report.new_messages,
                             if report.new_messages == 1 { "" } else { "s" }
                         );
                         if !report.failures.is_empty() {
-                            text.push_str(&format!(" · {} folder(s) failed", report.failures.len()));
+                            text.push_str(&format!(" Â· {} folder(s) failed", report.failures.len()));
                         }
                         text
                     }
@@ -1191,7 +1241,7 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
                 ui.set_account_status("Enter the email address and OAuth client id first.".into());
                 return;
             }
-            ui.set_account_status("Opening the browser for sign-in…".into());
+            ui.set_account_status("Opening the browser for sign-inâ€¦".into());
             let weak = weak.clone();
             std::thread::spawn(move || {
                 let outcome = oauth::run_authorization_flow(&endpoints, &client_id, None);
@@ -1305,7 +1355,7 @@ fn wire_events(ui: &MainWindow, state: Rc<RefCell<AppState>>) {
                 ..Default::default()
             };
             let db_path = Database::default_path();
-            set_status(&ui, format!("Sending via {}…", account.smtp.host));
+            set_status(&ui, format!("Sending via {}â€¦", account.smtp.host));
             let weak = weak.clone();
             std::thread::spawn(move || {
                 let outcome = (|| -> Result<()> {
