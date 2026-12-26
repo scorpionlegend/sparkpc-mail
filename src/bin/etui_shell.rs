@@ -1,17 +1,21 @@
 ﻿//! ETUI main-window port of SparkPC Mail.
 //!
-//! This is the migration landing zone: the Slint application stays live
-//! until this port reaches parity, then the Slint layer is removed. The
-//! layout mirrors the Slint main window (header, toolbar, sidebar, message
-//! list, reading pane, status bar) and is wired to a read-only snapshot of
-//! the real local mail store. See MIGRATION.md.
+//! This is the migration landing zone: the Slint application remains the
+//! working app until this port reaches parity. This shell renders the real
+//! local mail store and supports basic interactive actions (folder/message
+//! selection, refresh, read/star/delete). See MIGRATION.md.
 //!
 //! Run with: cargo run --bin etui_shell
 
 use etui::platform::{Platform, PlatformApp, PlatformCtx, PlatformError, WindowOptions};
 use etui::prelude::*;
 use etui_backend_winit::WinitPlatform;
-use sparkpc_mail::ui_state::{self, MainViewState};
+use sparkpc_mail::accounts::Account;
+use sparkpc_mail::database::{Database, MessageSummary, StoredFolder, StoredMessage};
+use sparkpc_mail::settings::Settings;
+use sparkpc_mail::ui_state::{self, STANDARD_FOLDERS};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 const NAVY: Color = Color::rgb(43, 58, 103);
 const PARCHMENT: Color = Color::rgb(232, 225, 209);
@@ -20,77 +24,283 @@ const LIST_BG: Color = Color::rgb(251, 248, 240);
 const PANEL: Color = Color::rgb(246, 241, 229);
 const INK: Color = Color::rgb(45, 40, 32);
 const MUTED: Color = Color::rgb(111, 103, 88);
-const ACCENT: Color = Color::rgb(143, 86, 42);
+
+#[derive(Debug, Clone)]
+enum Action {
+    SelectFolder(String),
+    SelectMessage(i64),
+    SelectAccount(usize),
+    ToggleUnreadOnly(bool),
+    Refresh,
+    ToggleRead,
+    ToggleStar,
+    Delete,
+}
 
 fn label(text: &str, size: f32, color: Color) -> WidgetNode {
     WidgetNode::new(Label::new(text).with_style(TextStyle::new(size).with_color(color)))
 }
 
-fn folder_row(folder: &ui_state::FolderRow, selected: bool) -> WidgetNode {
-    let bg = if selected { Color::rgb(236, 228, 208) } else { SIDEBAR };
-    let name = if folder.unread > 0 {
-        format!("{} ({})", folder.name, folder.unread)
-    } else {
-        folder.name.clone()
-    };
-    let detail = if folder.total > 0 {
-        format!("{} messages", folder.total)
-    } else {
-        String::new()
-    };
-    WidgetNode::new(Panel::new().background(bg).padding(Edges::all(6.0))).child(
-        WidgetNode::new(Column::new(2.0))
-            .child(label(&name, 13.0, INK))
-            .child(label(&detail, 10.0, MUTED)),
-    )
+fn action_button(label_text: &str, action: Action, actions: &Rc<RefCell<Vec<Action>>>) -> WidgetNode {
+    let actions = actions.clone();
+    WidgetNode::new(Button::new(label_text).on_click(move || {
+        actions.borrow_mut().push(action.clone());
+    }))
 }
 
-fn message_row(message: &ui_state::MessageRow, selected: bool) -> WidgetNode {
-    let bg = if selected { Color::rgb(243, 234, 214) } else { LIST_BG };
-    let sender = if message.unread {
-        format!("● {}", message.sender)
-    } else {
-        message.sender.clone()
-    };
-    WidgetNode::new(Panel::new().background(bg).padding(Edges::all(8.0))).child(
-        WidgetNode::new(Column::new(2.0))
-            .child(label(&sender, 12.0, if message.unread { ACCENT } else { INK }))
-            .child(label(&message.subject, 13.0, INK))
-            .child(label(&message.preview, 11.0, MUTED))
-            .child(label(&message.date, 10.0, MUTED)),
-    )
+struct MailApp {
+    db: Database,
+    _settings: Settings,
+    accounts: Vec<Account>,
+    account_index: usize,
+    folders: Vec<StoredFolder>,
+    selected_folder: String,
+    summaries: Vec<MessageSummary>,
+    selected_id: Option<i64>,
+    selected_message: Option<StoredMessage>,
+    show_unread_only: bool,
+    status: String,
 }
 
-fn build_main_window(state: &MainViewState) -> WidgetNode {
+impl MailApp {
+    fn load() -> Result<Self, anyhow::Error> {
+        let settings = Settings::load();
+        let db = Database::open_default()?;
+        let mut app = Self {
+            db,
+            _settings: settings,
+            accounts: Vec::new(),
+            account_index: 0,
+            folders: Vec::new(),
+            selected_folder: "Inbox".to_owned(),
+            summaries: Vec::new(),
+            selected_id: None,
+            selected_message: None,
+            show_unread_only: false,
+            status: "Ready".to_owned(),
+        };
+        app.reload();
+        Ok(app)
+    }
+
+    fn current_account(&self) -> Option<&Account> {
+        self.accounts.get(self.account_index)
+    }
+
+    fn reload(&mut self) {
+        self.accounts = self.db.accounts().unwrap_or_default();
+        if self.account_index >= self.accounts.len() {
+            self.account_index = 0;
+        }
+        let Some(account) = self.current_account().cloned() else {
+            self.folders.clear();
+            self.summaries.clear();
+            self.selected_id = None;
+            self.selected_message = None;
+            self.selected_folder = "Inbox".to_owned();
+            self.status = "No account connected. Add one in the Slint app.".to_owned();
+            return;
+        };
+        self.folders = self.db.folders(account.id).unwrap_or_default();
+        if !self.folders.iter().any(|f| f.name == self.selected_folder) {
+            self.selected_folder = self
+                .folders
+                .iter()
+                .find(|f| f.kind == "inbox")
+                .or_else(|| self.folders.first())
+                .map(|f| f.name.clone())
+                .unwrap_or_else(|| "Inbox".to_owned());
+        }
+        self.load_messages();
+        self.status = format!("Connected as {} · local store", account.email);
+    }
+
+    fn load_messages(&mut self) {
+        let folder = self.folders.iter().find(|f| f.name == self.selected_folder).cloned();
+        let mut summaries = folder
+            .as_ref()
+            .and_then(|f| self.db.messages(f.id).ok())
+            .unwrap_or_default();
+        if self.show_unread_only {
+            summaries.retain(|m| !m.seen);
+        }
+        self.summaries = summaries;
+        if let Some(id) = self.selected_id {
+            if !self.summaries.iter().any(|m| m.id == id) {
+                self.selected_id = None;
+            }
+        }
+        if self.selected_id.is_none() {
+            self.selected_id = self.summaries.first().map(|m| m.id);
+        }
+        self.load_selected_message();
+    }
+
+    fn load_selected_message(&mut self) {
+        self.selected_message = self
+            .selected_id
+            .and_then(|id| self.db.message(id).ok().flatten());
+    }
+
+    fn apply(&mut self, action: Action) {
+        match action {
+            Action::SelectFolder(name) => {
+                self.selected_folder = name;
+                self.selected_id = None;
+                self.load_messages();
+            }
+            Action::SelectMessage(id) => {
+                self.selected_id = Some(id);
+                self.load_selected_message();
+            }
+            Action::SelectAccount(index) => {
+                self.account_index = index;
+                self.selected_folder = "Inbox".to_owned();
+                self.selected_id = None;
+                self.reload();
+            }
+            Action::ToggleUnreadOnly(checked) => {
+                self.show_unread_only = checked;
+                self.load_messages();
+            }
+            Action::Refresh => self.reload(),
+            Action::ToggleRead => {
+                if let Some(msg) = &self.selected_message {
+                    let _ = self.db.set_seen(msg.id, !msg.seen);
+                    self.reload_keep_selection(msg.id);
+                }
+            }
+            Action::ToggleStar => {
+                if let Some(msg) = &self.selected_message {
+                    let _ = self.db.set_flagged(msg.id, !msg.flagged);
+                    self.reload_keep_selection(msg.id);
+                }
+            }
+            Action::Delete => {
+                if let Some(msg) = &self.selected_message {
+                    let _ = self.db.delete_message(msg.id);
+                    self.selected_id = None;
+                    self.reload();
+                }
+            }
+        }
+    }
+
+    fn reload_keep_selection(&mut self, id: i64) {
+        let folder = self.selected_folder.clone();
+        self.reload();
+        self.selected_folder = folder;
+        self.load_messages();
+        self.selected_id = Some(id);
+        self.load_selected_message();
+    }
+
+    fn folder_rows(&self) -> Vec<ui_state::FolderRow> {
+        if self.current_account().is_some() {
+            self.folders
+                .iter()
+                .map(|folder| {
+                    let (total, unread) = self.db.folder_counts(folder.id).unwrap_or((0, 0));
+                    ui_state::FolderRow::from_folder(folder, total as i64, unread as i64)
+                })
+                .collect()
+        } else {
+            STANDARD_FOLDERS
+                .iter()
+                .map(|(name, glyph)| ui_state::FolderRow::standard(name, glyph))
+                .collect()
+        }
+    }
+}
+
+fn build_ui(app: &MailApp, actions: &Rc<RefCell<Vec<Action>>>) -> WidgetNode {
+    let account_options: Vec<String> = if app.accounts.is_empty() {
+        vec!["No account".to_owned()]
+    } else {
+        app.accounts.iter().map(|a| a.label()).collect()
+    };
+    let account_actions = actions.clone();
+    let account_combo = WidgetNode::new(
+        ComboBox::new(account_options)
+            .selected(app.account_index)
+            .on_change(move |index, _| {
+                account_actions.borrow_mut().push(Action::SelectAccount(index));
+            }),
+    );
+
+    let unread_actions = actions.clone();
+    let unread_only = WidgetNode::new(
+        Checkbox::new("Unread only")
+            .checked(app.show_unread_only)
+            .on_change(move |checked| {
+                unread_actions.borrow_mut().push(Action::ToggleUnreadOnly(checked));
+            }),
+    );
+
     let header = WidgetNode::new(Panel::new().background(NAVY).padding(Edges::all(10.0))).child(
         WidgetNode::new(Row::new(12.0))
             .child(label("SparkPC Mail", 18.0, Color::rgb(246, 241, 228)))
-            .child(label("ETUI port · read-only snapshot", 11.0, Color::rgb(214, 205, 184)))
-            .child(WidgetNode::new(TextInput::new().placeholder("Search mail..."))),
+            .child(label("ETUI port · interactive", 11.0, Color::rgb(214, 205, 184)))
+            .child(account_combo)
+            .child(unread_only)
+            .child(action_button("Refresh", Action::Refresh, actions)),
     );
 
     let mut folders = WidgetNode::new(Column::new(4.0)).child(label("FOLDERS", 10.0, MUTED));
-    for folder in &state.folders {
-        folders = folders.child(folder_row(folder, folder.name == state.selected_folder));
+    for folder in app.folder_rows() {
+        let selected = folder.name == app.selected_folder;
+        let bg = if selected { Color::rgb(236, 228, 208) } else { SIDEBAR };
+        let name = if folder.unread > 0 {
+            format!("{} {} ({})", folder.glyph, folder.name, folder.unread)
+        } else {
+            format!("{} {}", folder.glyph, folder.name)
+        };
+        let actions = actions.clone();
+        let folder_name = folder.name.clone();
+        folders = folders.child(
+            WidgetNode::new(Panel::new().background(bg).padding(Edges::all(2.0))).child(
+                WidgetNode::new(Button::new(name).on_click(move || {
+                    actions.borrow_mut().push(Action::SelectFolder(folder_name.clone()));
+                })),
+            ),
+        );
     }
     let sidebar = WidgetNode::new(Panel::new().background(SIDEBAR).padding(Edges::all(10.0)))
         .child(folders);
 
     let mut list = WidgetNode::new(Column::new(4.0))
-        .child(label(&state.selected_folder.to_uppercase(), 12.0, MUTED))
-        .child(label(&state.list_subtitle, 10.0, MUTED));
-    if state.messages.is_empty() {
+        .child(label(&app.selected_folder.to_uppercase(), 12.0, MUTED))
+        .child(label(&format!("{} messages", app.summaries.len()), 10.0, MUTED));
+    if app.summaries.is_empty() {
         list = list.child(label("No messages in this folder.", 12.0, MUTED));
     } else {
-        for message in state.messages.iter().take(25) {
-            list = list.child(message_row(message, Some(message.id) == state.selected_message));
+        for msg in app.summaries.iter().take(30) {
+            let selected = Some(msg.id) == app.selected_id;
+            let bg = if selected { Color::rgb(243, 234, 214) } else { LIST_BG };
+            let sender = if !msg.seen { format!("● {}", msg.sender) } else { msg.sender.clone() };
+            let text = format!("{}\n{}\n{}", sender, msg.subject, msg.date);
+            let actions = actions.clone();
+            let id = msg.id;
+            list = list.child(
+                WidgetNode::new(Panel::new().background(bg).padding(Edges::all(2.0))).child(
+                    WidgetNode::new(Button::new(text).on_click(move || {
+                        actions.borrow_mut().push(Action::SelectMessage(id));
+                    })),
+                ),
+            );
         }
     }
     let message_list =
         WidgetNode::new(Panel::new().background(LIST_BG).padding(Edges::all(8.0))).child(list);
 
-    let reading = if let Some(message) = &state.message {
+    let toolbar = WidgetNode::new(Row::new(6.0))
+        .child(action_button("Mark read/unread", Action::ToggleRead, actions))
+        .child(action_button("Star", Action::ToggleStar, actions))
+        .child(action_button("Delete", Action::Delete, actions));
+
+    let reading = if let Some(message) = &app.selected_message {
         let mut col = WidgetNode::new(Column::new(6.0))
+            .child(toolbar)
             .child(label(&message.subject, 16.0, INK))
             .child(label(
                 &format!("{} · {}", message.sender, message.sender_address),
@@ -98,18 +308,22 @@ fn build_main_window(state: &MainViewState) -> WidgetNode {
                 MUTED,
             ))
             .child(label(&message.date, 10.0, MUTED));
-        let body = if message.body.trim().is_empty() {
+        let body = if message.body_text.trim().is_empty() {
             "(No message body)".to_owned()
         } else {
-            // Keep the read-only port simple: show the start of the body.
-            message.body.chars().take(4000).collect::<String>()
+            message.body_text.chars().take(4000).collect::<String>()
         };
         col = col.child(label(&body, 13.0, INK));
         if !message.attachments.is_empty() {
             col = col.child(label("ATTACHMENTS", 10.0, MUTED));
             for attachment in &message.attachments {
                 col = col.child(label(
-                    &format!("{} ({}, {})", attachment.name, attachment.size, attachment.mime),
+                    &format!(
+                        "{} ({}, {})",
+                        attachment.filename,
+                        ui_state::size_label(attachment.data.len()),
+                        attachment.mime
+                    ),
                     11.0,
                     MUTED,
                 ));
@@ -118,6 +332,7 @@ fn build_main_window(state: &MainViewState) -> WidgetNode {
         col
     } else {
         WidgetNode::new(Column::new(6.0))
+            .child(toolbar)
             .child(label("No message selected", 16.0, INK))
             .child(label("Select a message to read it.", 12.0, MUTED))
     };
@@ -130,14 +345,17 @@ fn build_main_window(state: &MainViewState) -> WidgetNode {
             .child(reading_pane),
     );
 
-    let account = state
-        .accounts
-        .get(state.selected_account)
-        .map(|a| a.label.as_str())
-        .unwrap_or("No account");
-    let status_text = format!("{} · {}", account, state.status);
-    let status = WidgetNode::new(Panel::new().background(NAVY).padding(Edges::all(5.0)))
-        .child(label(&status_text, 11.0, Color::rgb(233, 226, 208)));
+    let account = app
+        .current_account()
+        .map(|a| a.label())
+        .unwrap_or_else(|| "No account".to_owned());
+    let status = WidgetNode::new(Panel::new().background(NAVY).padding(Edges::all(5.0))).child(
+        label(
+            &format!("{} · {}", account, app.status),
+            11.0,
+            Color::rgb(233, 226, 208),
+        ),
+    );
 
     WidgetNode::new(Panel::new().background(PARCHMENT).padding(Edges::all(0.0))).child(
         WidgetNode::new(Column::new(0.0))
@@ -153,17 +371,35 @@ struct SparkShell {
     text: SimpleTextSystem,
     viewport: Size,
     needs_layout: bool,
+    app: MailApp,
+    actions: Rc<RefCell<Vec<Action>>>,
 }
 
 impl SparkShell {
-    fn new(state: MainViewState) -> Self {
+    fn new(app: MailApp) -> Self {
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let ui = Ui::new(build_ui(&app, &actions));
         Self {
             window: None,
-            ui: Ui::new(build_main_window(&state)),
+            ui,
             text: SimpleTextSystem::default(),
             viewport: Size::new(1280.0, 760.0),
             needs_layout: true,
+            app,
+            actions,
         }
+    }
+
+    fn drain_actions(&mut self) {
+        let pending: Vec<Action> = self.actions.borrow_mut().drain(..).collect();
+        if pending.is_empty() {
+            return;
+        }
+        for action in pending {
+            self.app.apply(action);
+        }
+        self.ui = Ui::new(build_ui(&self.app, &self.actions));
+        self.needs_layout = true;
     }
 }
 
@@ -199,7 +435,9 @@ impl PlatformApp for SparkShell {
             self.ui.dispatch(event, &mut services)
         };
 
-        if outcome.redraw {
+        self.drain_actions();
+
+        if outcome.redraw || self.needs_layout {
             if let Some(native) = ctx.window_mut(window) {
                 native.request_redraw();
             }
@@ -233,14 +471,36 @@ impl PlatformApp for SparkShell {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let state = sparkpc_mail::app::load_snapshot().unwrap_or_else(|err| {
-        let mut fallback = MainViewState::default();
-        fallback.status = format!("Could not load local mail store: {err:#}");
-        fallback
-    });
+    let app = match MailApp::load() {
+        Ok(app) => app,
+        Err(err) => {
+            eprintln!("Could not load local mail store: {err:#}");
+            // Fall back to an empty shell only if the DB can be opened; otherwise
+            // show the error and exit cleanly.
+            match Database::open_default() {
+                Ok(db) => MailApp {
+                    db,
+                    _settings: Settings::load(),
+                    accounts: Vec::new(),
+                    account_index: 0,
+                    folders: Vec::new(),
+                    selected_folder: "Inbox".to_owned(),
+                    summaries: Vec::new(),
+                    selected_id: None,
+                    selected_message: None,
+                    show_unread_only: false,
+                    status: format!("Could not load local mail store: {err:#}"),
+                },
+                Err(open_err) => {
+                    eprintln!("Could not open database: {open_err:#}");
+                    return Ok(());
+                }
+            }
+        }
+    };
 
     let mut platform = WinitPlatform::new();
-    let mut shell = SparkShell::new(state);
+    let mut shell = SparkShell::new(app);
     platform.run(&mut shell)?;
     Ok(())
 }
