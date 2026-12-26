@@ -48,6 +48,8 @@ enum Action {
     CloseCompose,
     SendCompose,
     SaveDraft,
+    PickAttachment,
+    RemoveAttachment(usize),
 }
 
 fn label(text: &str, size: f32, color: Color) -> WidgetNode {
@@ -70,6 +72,36 @@ fn dirs_next_download_dir() -> PathBuf {
         .join("Downloads")
 }
 
+fn mime_for_path(path: &std::path::Path) -> String {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
+        "png" => "image/png".into(),
+        "jpg" | "jpeg" => "image/jpeg".into(),
+        "gif" => "image/gif".into(),
+        "webp" => "image/webp".into(),
+        "pdf" => "application/pdf".into(),
+        "txt" => "text/plain".into(),
+        "html" | "htm" => "text/html".into(),
+        "zip" => "application/zip".into(),
+        "json" => "application/json".into(),
+        "csv" => "text/csv".into(),
+        _ => "application/octet-stream".into(),
+    }
+}
+
+fn pick_attachment_path() -> Option<PathBuf> {
+    // Windows file picker via PowerShell to avoid adding a dialog dependency.
+    let script = r#"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = $false; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }"#;
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Sta", "-Command", script])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if path.is_empty() { None } else { Some(PathBuf::from(path)) }
+}
+
 fn action_button(label_text: &str, action: Action, actions: &Rc<RefCell<Vec<Action>>>) -> WidgetNode {
     let actions = actions.clone();
     WidgetNode::new(Button::new(label_text).on_click(move || {
@@ -83,6 +115,7 @@ struct ComposeState {
     cc: String,
     subject: String,
     body: String,
+    attachments: Vec<PathBuf>,
 }
 
 struct MailApp {
@@ -297,6 +330,7 @@ impl MailApp {
                         cc: String::new(),
                         subject: if msg.subject.to_lowercase().starts_with("re:") { msg.subject.clone() } else { format!("Re: {}", msg.subject) },
                         body: format!("\n\n---\nOn {}, {} wrote:\n{}", msg.date, msg.sender, msg.body_text),
+                        attachments: Vec::new(),
                     };
                     self.composing = true;
                     self.status = "Replying.".to_owned();
@@ -311,6 +345,7 @@ impl MailApp {
                         cc: String::new(),
                         subject: if msg.subject.to_lowercase().starts_with("fwd:") { msg.subject.clone() } else { format!("Fwd: {}", msg.subject) },
                         body: format!("\n\n--- Forwarded message ---\nFrom: {} <{}>\nDate: {}\nSubject: {}\n\n{}", msg.sender, msg.sender_address, msg.date, msg.subject, msg.body_text),
+                        attachments: Vec::new(),
                     };
                     self.composing = true;
                     self.status = "Forwarding.".to_owned();
@@ -322,6 +357,17 @@ impl MailApp {
                 self.composing = false;
                 self.status = "Compose closed.".to_owned();
             }
+            Action::PickAttachment => {
+                if let Some(path) = pick_attachment_path() {
+                    self.status = format!("Attached {}", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into()));
+                    self.compose.attachments.push(path);
+                }
+            }
+            Action::RemoveAttachment(index) => {
+                if index < self.compose.attachments.len() {
+                    self.compose.attachments.remove(index);
+                }
+            }
             Action::SaveDraft => {
                 let Some(account) = self.current_account().cloned() else {
                     self.status = "Add an account before saving drafts.".to_owned();
@@ -331,6 +377,12 @@ impl MailApp {
                     self.status = "No Drafts folder found yet. Sync the account first.".to_owned();
                     return;
                 };
+                let attachments = self.compose.attachments.iter().map(|path| {
+                    let filename = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "attachment".into());
+                    let mime = mime_for_path(path);
+                    let data = std::fs::read(path).unwrap_or_default();
+                    sparkpc_mail::database::StoredAttachment { filename, mime, data }
+                }).collect();
                 let message = StoredMessage {
                     subject: if self.compose.subject.trim().is_empty() { "(no subject)".into() } else { self.compose.subject.clone() },
                     sender: "You (draft)".into(),
@@ -338,6 +390,7 @@ impl MailApp {
                     recipients: self.compose.to.clone(),
                     date: "Just now".into(),
                     body_text: self.compose.body.clone(),
+                    attachments,
                     ..Default::default()
                 };
                 match self.db.insert_message(drafts.id, &message) {
@@ -376,13 +429,19 @@ impl MailApp {
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .collect();
+                let attachments = self.compose.attachments.iter().map(|path| {
+                    let filename = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "attachment".into());
+                    let mime = mime_for_path(path);
+                    let data = std::fs::read(path).unwrap_or_default();
+                    mail::send::OutgoingAttachment { filename, mime, data }
+                }).collect();
                 let outgoing = mail::send::OutgoingMessage {
                     to: recipients,
                     cc,
                     subject: self.compose.subject.clone(),
                     text: self.compose.body.clone(),
                     html: None,
-                    attachments: Vec::new(),
+                    attachments,
                 };
                 let db_path = Database::default_path();
                 self.status = format!("Sending via {}...", account.smtp.host);
@@ -536,7 +595,7 @@ fn build_ui(app: &MailApp, actions: &Rc<RefCell<Vec<Action>>>, search_input_id: 
         let cc = WidgetNode::with_id(compose_cc_id, TextInput::with_text(app.compose.cc.clone()).placeholder("Cc"));
         let subject = WidgetNode::with_id(compose_subject_id, TextInput::with_text(app.compose.subject.clone()).placeholder("Subject"));
         let body = WidgetNode::with_id(compose_body_id, TextArea::new().text(app.compose.body.clone()).placeholder("Write your message...").min_lines(8));
-        WidgetNode::new(Column::new(8.0))
+        let mut col = WidgetNode::new(Column::new(8.0))
             .child(label("COMPOSE", 12.0, MUTED))
             .child(WidgetNode::new(Row::new(6.0)).child(label("To:", 12.0, MUTED)).child(to))
             .child(WidgetNode::new(Row::new(6.0)).child(label("Cc:", 12.0, MUTED)).child(cc))
@@ -545,11 +604,26 @@ fn build_ui(app: &MailApp, actions: &Rc<RefCell<Vec<Action>>>, search_input_id: 
             .child(body)
             .child(
                 WidgetNode::new(Row::new(8.0))
+                    .child(action_button("Attach file...", Action::PickAttachment, actions))
+                    .child(label(&format!("{} attachment(s)", app.compose.attachments.len()), 11.0, MUTED)),
+            );
+        for (index, path) in app.compose.attachments.iter().enumerate() {
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "attachment".into());
+            col = col.child(
+                WidgetNode::new(Row::new(6.0))
+                    .child(label(&name, 11.0, INK))
+                    .child(action_button("Remove", Action::RemoveAttachment(index), actions)),
+            );
+        }
+        col = col
+            .child(
+                WidgetNode::new(Row::new(8.0))
                     .child(action_button("Send", Action::SendCompose, actions))
                     .child(action_button("Save draft", Action::SaveDraft, actions))
                     .child(action_button("Discard", Action::CloseCompose, actions)),
             )
-            .child(label("(Plain-text compose; rich ETUI/OpenWrite composer with IME is the next milestone.)", 10.0, MUTED))
+            .child(label("(Plain-text compose; rich ETUI/OpenWrite composer with IME is the next milestone.)", 10.0, MUTED));
+        col
     } else if let Some(message) = &app.selected_message {
         let mut col = WidgetNode::new(Column::new(6.0))
             .child(toolbar)
@@ -834,6 +908,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     platform.run(&mut shell)?;
     Ok(())
 }
+
 
 
 
