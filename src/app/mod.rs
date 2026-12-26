@@ -1626,6 +1626,52 @@ fn mime_for_path(path: &std::path::Path) -> String {
 // Startup
 // ---------------------------------------------------------------------------
 
+/// Load a read-only main-window snapshot from the local store.
+///
+/// Used by the ETUI port to render real data without the Slint UI. This
+/// performs no network access and does not start workers.
+pub fn load_snapshot() -> anyhow::Result<ui_state::MainViewState> {
+    let settings = Settings::load();
+    let db = Database::open_default()?;
+
+    let accounts = db.accounts().unwrap_or_default();
+    let account_index = 0usize;
+    let (folders, folder, summaries, selected_id) = if let Some(account) = accounts.get(account_index) {
+        let folders = db.folders(account.id).unwrap_or_default();
+        let folder = folders
+            .iter()
+            .find(|f| f.kind == "inbox")
+            .or_else(|| folders.first())
+            .cloned();
+        let summaries = folder
+            .as_ref()
+            .and_then(|f| db.messages(f.id).ok())
+            .unwrap_or_default();
+        let selected_id = summaries.first().map(|m| m.id);
+        (folders, folder, summaries, selected_id)
+    } else {
+        (Vec::new(), None, Vec::new(), None)
+    };
+
+    let state = AppState {
+        db,
+        settings,
+        accounts,
+        account_index,
+        folders,
+        folder,
+        summaries,
+        selected_id,
+        search: String::new(),
+        attachments: Vec::new(),
+        online: false,
+        change_tx: std::sync::mpsc::channel().0,
+        idle_stop: None,
+        composer: composer::Composer::new(),
+    };
+    Ok(snapshot(&state))
+}
+
 pub fn run() -> Result<(), slint::PlatformError> {
     let settings = Settings::load();
 
