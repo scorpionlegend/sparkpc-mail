@@ -31,9 +31,9 @@ mail-parser = "0.9"
 # Rich-text editing engine for the composer
 openwrite = "0.1"
 
-# RustUI - the migration target for the UI layer (see MIGRATION.md)
-rustui = { git = "https://github.com/scorpionlegend/rustui.git", rev = "523bb9a0f5bde1af85071b6958513d910b6b28d9" }
-rustui-backend-winit = { git = "https://github.com/scorpionlegend/rustui.git", rev = "523bb9a0f5bde1af85071b6958513d910b6b28d9" }
+# ETUI - the migration target for the UI layer (see MIGRATION.md)
+etui = "0.1.0"
+etui-backend-winit = "0.1.0"
 
 # OAuth 2.0 (authorization code + PKCE, loopback redirect)
 ureq = { version = "2", features = ["json", "tls"] }

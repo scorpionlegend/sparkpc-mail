@@ -1,4 +1,4 @@
-//! RustUI main-window port of SparkPC Mail.
+﻿//! ETUI main-window port of SparkPC Mail.
 //!
 //! This is the migration landing zone: the Slint application stays live
 //! until this port reaches parity, then the Slint layer is removed. The
@@ -6,11 +6,11 @@
 //! list, reading pane, status bar) and will be wired to the existing
 //! `src/app` state in the next steps. See MIGRATION.md.
 //!
-//! Run with: cargo run --bin rustui_shell
+//! Run with: cargo run --bin etui_shell
 
-use rustui::platform::{Platform, PlatformApp, PlatformCtx, PlatformError, WindowOptions};
-use rustui::prelude::*;
-use rustui_backend_winit::WinitPlatform;
+use etui::platform::{Platform, PlatformApp, PlatformCtx, PlatformError, WindowOptions};
+use etui::prelude::*;
+use etui_backend_winit::WinitPlatform;
 
 const NAVY: Color = Color::rgb(43, 58, 103);
 const PARCHMENT: Color = Color::rgb(232, 225, 209);
@@ -51,7 +51,7 @@ fn build_main_window() -> WidgetNode {
         .child(
             WidgetNode::new(Column::new(8.0))
                 .child(label("FOLDERS", 10.0, MUTED))
-                .child(folder_row("Inbox", "5 messages · 2 unread"))
+                .child(folder_row("Inbox", "5 messages Â· 2 unread"))
                 .child(folder_row("Drafts", "1 message"))
                 .child(folder_row("Sent", ""))
                 .child(folder_row("Junk", ""))
@@ -75,9 +75,9 @@ fn build_main_window() -> WidgetNode {
         .child(
             WidgetNode::new(Column::new(6.0))
                 .child(label("Welcome to SparkPC Mail", 16.0, INK))
-                .child(label("SparkPC Mail Team · hello@sparkpc.example", 11.0, MUTED))
+                .child(label("SparkPC Mail Team Â· hello@sparkpc.example", 11.0, MUTED))
                 .child(label(
-                    "This is the RustUI port of the main window. The layout, theme and \
+                    "This is the ETUI port of the main window. The layout, theme and \
                      widget tree are being migrated from Slint; the mail engine and \
                      composer follow.",
                     13.0,
@@ -94,7 +94,7 @@ fn build_main_window() -> WidgetNode {
         );
 
     let status = WidgetNode::new(Panel::new().background(NAVY).padding(Edges::all(5.0))).child(
-        label("No account connected · RustUI migration scaffold", 11.0, Color::rgb(233, 226, 208)),
+        label("No account connected Â· ETUI migration scaffold", 11.0, Color::rgb(233, 226, 208)),
     );
 
     WidgetNode::new(Panel::new().background(PARCHMENT).padding(Edges::all(0.0))).child(
@@ -132,7 +132,7 @@ impl PlatformApp for SparkShell {
         }
         let window = ctx
             .create_window(WindowOptions {
-                title: "SparkPC Mail (RustUI port)".to_owned(),
+                title: "SparkPC Mail (ETUI port)".to_owned(),
                 size: self.viewport,
                 ..WindowOptions::default()
             })
@@ -196,3 +196,4 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     platform.run(&mut shell)?;
     Ok(())
 }
+
